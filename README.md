@@ -7,7 +7,7 @@ Doom for the DJI Goggles 3. The game runs on the goggles themselves, with no PC 
 - The shareware episode, Knee-Deep in the Dead, is included. If you own the full game, you can use your own WAD.
 - There is no sound.
 
-Version 0.9.0, tested on Goggles 3 with firmware `01.00.1600`. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Version 0.9.0 was tested on Goggles 3 with firmware `01.00.1600`; this standalone packaging has not yet been validated on hardware. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## What you need
 
@@ -17,35 +17,21 @@ Version 0.9.0, tested on Goggles 3 with firmware `01.00.1600`. Changes are liste
 
 On Windows, USB interface 4 of the goggles usually has no driver. Assign WinUSB to it with Zadig: Options, List All Devices, USB ID `2CA3 0020 04`, that interface only.
 
-## Install
+## Build and try
 
-Run these commands in the tinkerglass folder.
+From a tinkerglass checkout, clone this repository into `mods-external` and build its standalone release:
 
-**1. Get the mod.**
-
-```powershell
-git clone https://github.com/MaxDeavy/tinkerglass-doom.git mods/maxde_doom
+```sh
+git clone https://github.com/stv0g/tinkerglass-mod-doom.git mods-external/doom
+./tg dev pack --dir=mods-external/doom
+./tg dev push maxde_doom
 ```
 
-**2. Try it.** This puts the mod into the goggles' memory only. Restarting the goggles removes it again, and so does `.\tg dev push --undo`.
+The archive is `out/tinkerglass-mod.zip`. `dev push` installs into RAM; reboot or run `./tg dev push --undo` to restore the previous install. The build may warn about the size budget because the WAD is included.
 
-```powershell
-.\tg dev push
-```
+## Install a release
 
-Use a plain `.\tg dev push` (not only `maxde_doom`) when this checkout also has the Motion 3 key-filter change in `core.display`. That keeps controller clicks from hitting the hidden DJI menu behind Doom. Afterwards, `.\tg dev push maxde_doom` is enough for mod-only changes.
-
-**3. Keep it.** This installs the mod permanently. It is still there after a restart.
-
-```powershell
-.\tg install maxde_doom
-```
-
-Then open the More menu on the goggles and choose **Doom**.
-
-On Linux and macOS the commands start with `./tg` instead of `.\tg`.
-
-The build prints a warning that the code is larger than tinkerglass's size budget. That is the WAD file, and the install still completes.
+Select the repository or release ZIP in the tinkerglass app, or use `tg mod plan` and `tg mod apply`. See the [marketplace instructions](https://github.com/stv0g/tinkerglass/blob/6df51d56263bd050396eed1b04d5a3affe6f17f9/docs/mods.md) for preview and confirmation. Remove the mod through the marketplace; uploaded IWAD data remains.
 
 ## Controls
 
@@ -101,44 +87,16 @@ The included `doom1.wad` is the shareware version: episode 1 only. With a WAD fi
 - `plutonia.wad`
 - `tnt.wad`
 
-There are two ways to use one.
+To replace the bundled WAD, copy your WAD over `doom1.wad` in the mod folder, keeping the name `doom1.wad`, then rebuild and install the package. The game looks at what is in the file, not at its name. Restore the original file and reinstall to go back to shareware.
 
-### Replace the file before you install
+Alternatively, quit Doom and upload your WAD using the **Full WAD** field on the Doom card in the tinkerglass app, then open Doom again. An uploaded WAD replaces the installed one and remains when the mod is reinstalled or removed.
 
-Copy your WAD over the `doom1.wad` in the mod folder. Keep the name `doom1.wad`. The game looks at what is in the file, not at its name. Then install again.
+## Releases
 
-```powershell
-Copy-Item C:\path\to\doom2.wad mods\maxde_doom\doom1.wad
-.\tg install maxde_doom
-```
-
-To go back to the shareware, restore the original file and install again:
-
-```powershell
-git -C mods/maxde_doom restore doom1.wad
-.\tg install maxde_doom
-```
-
-### Upload it in the tinkerglass app
-
-Start the app from your tinkerglass folder with `.\tg web` and connect the goggles. The Doom card has a field called **Full WAD**. Quit Doom on the goggles, choose your file there, and open Doom again.
-
-The public tinkerglass website does not show this field yet, because it does not know this mod. Use `.\tg web`.
-
-A WAD uploaded this way is used instead of the installed one, and it stays on the goggles when the mod is reinstalled.
-
-## Uninstall
-
-The mod is removed together with tinkerglass:
-
-```powershell
-.\tg uninstall
-```
-
-This removes the menu entry, the program and the installed WAD. Your settings and a WAD you uploaded in the app stay on the goggles. `.\tg uninstall --purge` removes those too.
+CI packs the mod on pushes to `main` and on pull requests. A `v` tag matching `mod.json` publishes an attested `tinkerglass-mod.zip`. Proxy announcements use the reusable workflow's default configuration. A failed announcement produces a workflow warning; the published release remains available. The build and release jobs in `ci.yml` pin the same marketplace platform revision; update both pins together when upgrading the SDK. The repository must have the `tinkerglass-mod` topic for announcements to be accepted.
 
 ## License
 
-The engine under `engine/` is [doomgeneric](https://github.com/ozkl/doomgeneric), a port of Chocolate Doom. Its files are GPL-2.0-or-later, and the license text is in `LICENSE.doomgeneric`. The program is linked with tinkerglass's `tg_ui`, which is AGPL-3.0-or-later, so the combined program follows AGPL-3.0 section 13. The engine itself stays GPL-2.0-or-later. `doom1.wad` is id Software's shareware and is not under either license.
+The [original mod](https://github.com/MaxDeavy/tinkerglass-doom) is by MaxDeavy. The engine under `engine/` is [doomgeneric](https://github.com/ozkl/doomgeneric), a port of Chocolate Doom. Its files are GPL-2.0-or-later, and the license text is in `LICENSE.doomgeneric`. The program is linked with tinkerglass's `tg_ui`, which is AGPL-3.0-or-later, so the combined program follows AGPL-3.0 section 13. The engine itself stays GPL-2.0-or-later. `doom1.wad` is id Software's shareware and is not under either license.
 
 Three engine files are changed for the goggles. `g_game.c` adds continuous yaw to the direction the player faces. `r_main.c` shifts the horizon with pitch. `d_main.c` recognizes a Doom II game in a file named `doom1.wad`.

@@ -1,24 +1,51 @@
 {
-  "schema": 2,
+  "schema": 3,
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
+  "sdk": "^1.0.0",
   "id": "maxde_doom",
   "name": "Doom",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "summary": "Doom on the goggles. Aim with your head or an RC Motion 3. Shareware episode included.",
   "description": "Runs on the goggles, not on a PC. Doom draws 320×200, scaled five times into the middle of the video plane, and DJI's interface stays hidden. Aim with your head, the Motion 3 tilt, or the stick. The stick walks and strafes (or turns in Stick mode). Pressing the stick or the Motion 3 trigger fires. A tap on Back opens doors, holding Back pauses. Knee-Deep in the Dead is included. No sound. The Full WAD field on this card takes a doom.wad you own and replaces the shareware.",
-  "authors": ["MaxDeavy"],
+  "authors": [
+    {
+      "name": "MaxDeavy",
+      "github": "https://github.com/MaxDeavy"
+    }
+  ],
   "license": "GPL-2.0-or-later",
-  "links": { "source": "https://github.com/MaxDeavy/tinkerglass-doom" },
-  "firmware": ["01.00.1600"],
-  "requires": ["core.menu", "core.display", "core.hub"],
+  "links": {
+    "source": "https://github.com/stv0g/tinkerglass-mod-doom"
+  },
+  "requires": {
+    "core.menu": "^1.0.0",
+    "core.display": "^1.0.0",
+    "core.hub": "^1.0.0"
+  },
   "default": true,
-  "capabilities": ["fullscreen on the video plane", "reads the buttons", "head tracking"],
+  "capabilities": [
+    "fullscreen on the video plane",
+    "reads the buttons",
+    "head tracking"
+  ],
   "build": {
     "bins": {
       "maxde_doom": {
-        "src": ["src/*.c", "engine/*.c"],
-        "include": ["engine"],
-        "use": ["ui"],
-        "libs": ["m"],
+        "src": [
+          "src/*.c",
+          "engine/*.c"
+        ],
+        "include": [
+          "engine"
+        ],
+        "use": [
+          "ui"
+        ],
+        "libs": [
+          "m"
+        ],
         "cflags": [
           "-DDOOMGENERIC_RESX=320",
           "-DDOOMGENERIC_RESY=200",
@@ -42,7 +69,9 @@
       }
     }
   },
-  "assets": ["doom1.wad"],
+  "assets": [
+    "doom1.wad"
+  ],
   "menu": [
     {
       "label": "Doom",
@@ -56,7 +85,11 @@
       "type": "enum",
       "label": "Controls",
       "default": "Head",
-      "options": ["Head", "Motion", "Stick"],
+      "options": [
+        "Head",
+        "Motion",
+        "Stick"
+      ],
       "live": true,
       "help": "Head: aim with your head, stick strafes. Motion: tilt the Motion 3 left/right to turn (experimental; no up/down look), stick strafes. Stick: left/right turns, no head aim."
     },
