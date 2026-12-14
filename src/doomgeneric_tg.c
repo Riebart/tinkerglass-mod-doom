@@ -39,6 +39,7 @@ extern int key_prevweapon, key_nextweapon;   /* m_controls.c */
 #include "tg_hub.h"
 #include "tg_ui.h"
 #include "tgc.h"
+#include "tg_maxde_doom_contract.h"
 #include "ui_internal.h"
 
 #define SCALE 5
@@ -842,8 +843,12 @@ static void poll_game_keys(void) {
 }
 
 static void draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
-    tg_ui_list(g_ui, title, subtitle, items, n, sel,
-               "Up/Down selects  ·  Left/Right changes  ·  OK confirms");
+    const tg_ui_tab tab = { .label = "Doom", .icon = TG_ICON_APPS };
+    const tg_ui_screen screen = { .tabs = &tab, .ntabs = 1, .tab = 0, .focus = 1,
+                                  .head = { .title = title, .status = subtitle },
+                                  .items = items, .n = n, .sel = sel,
+                                  .hint = "LEFT/RIGHT  change" };
+    tg_ui_pane(g_ui, &screen);
     tg_ui_present(g_ui);
     answer_snap();
 }
@@ -867,18 +872,18 @@ static int run_menu(int pause_menu, int have_iwad) {
         tg_ui_item items[6];
         memset(items, 0, sizeof items);
         if (pause_menu) {
-            items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_LINK };
-            items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_LINK };
+            items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_ACTION };
+            items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_ACTION };
             items[2] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[4] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[4] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
         } else {
-            items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_LINK };
+            items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_ACTION };
             items[1] = (tg_ui_item){ "Episode", NULL, ep_txt, TG_ITEM_CHOICE };
             items[2] = (tg_ui_item){ "Skill", NULL, skill_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[4] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[5] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[5] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
         }
         const char *sub = pause_menu ? "Paused"
             : "OK / trigger: fire. Back tap: doors. Back hold: menu.";
