@@ -3,6 +3,7 @@ on:
   push:
     branches: ['**']
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -31,3 +32,10 @@ jobs:
         working-directory: platform
       - run: ./tg dev pack --dir=../mod
         working-directory: platform
+      - name: Upload mod archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinkerglass-mod
+          path: platform/out/tinkerglass-mod.zip
+          if-no-files-found: error
+          retention-days: 14
