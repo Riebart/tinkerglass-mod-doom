@@ -33,7 +33,7 @@ jobs:
       - run: ./tg dev pack --dir=../mod
         working-directory: platform
       - name: Upload mod archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tinkerglass-mod
           path: platform/out/tinkerglass-mod.zip
