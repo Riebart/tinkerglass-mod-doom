@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -738,6 +739,32 @@ static void use_tap(void) {
     enqueue(0, DOOM_USE);
 }
 
+/* Reconcile g_held[] against the kernel's live EVIOCGKEY bitmap so a dropped
+ * evdev release event (SYN_DROPPED or diagonal stick transition) can never
+ * leave movement or fire stuck. */
+static void sync_held_keys(void) {
+    static const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
+    uint8_t bits[2][(KEY_MAX + 7) / 8];
+    int ok[2] = { 0, 0 };
+    if (!g_ui) return;
+    for (int i = 0; i < 2; i++) {
+        if (g_ui->key_fd[i] < 0) continue;
+        memset(bits[i], 0, sizeof bits[i]);
+        if (ioctl(g_ui->key_fd[i], EVIOCGKEY(sizeof bits[i]), bits[i]) >= 0)
+            ok[i] = 1;
+    }
+    for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
+        int slot = KEYMAP[k].key;
+        int doom = doom_for(slot);
+        if (!doom || !g_held[slot]) continue;
+        int dev_idx = !strcmp(KEYMAP[k].dev, devs[0]) ? 0 : 1;
+        if (!ok[dev_idx]) continue;
+        int code = KEYMAP[k].code;
+        if (code >= 0 && code <= KEY_MAX && !(bits[dev_idx][code / 8] & (1u << (code % 8))))
+            set_held(slot, doom, 0);
+    }
+}
+
 static void poll_game_keys(void) {
     int key, value;
     while (raw_event(0, &key, &value)) {
@@ -757,6 +784,7 @@ static void poll_game_keys(void) {
         if (!doom) continue;
         set_held(key, doom, value == 1 || value == 2);
     }
+    sync_held_keys();
     if (g_ok_down && !g_ok_menu && tgc_mono_ms() - g_ok_at >= OK_HOLD_MS) {
         g_ok_menu = 1;
         g_ok_down = 0;
