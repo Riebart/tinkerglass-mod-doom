@@ -4,9 +4,9 @@
  * The screen and the buttons come from tg_ui. Head aim comes from the hub IMU.
  * Doom itself is doomgeneric, drawing 320x200; in 2D mode this scales 5x into
  * 1920x1080 on VOP0, and in 3D mode (timing 1901, 1280x720@60 per VOP) this
- * scales 3x (960x600) directly from Doom's 8-bit indexed buffer into 1280x720
- * NV12 ION buffers on VOP0 (left) and VOP1 (right) using a precomputed BT.709
- * YUV palette LUT.
+ * scales 3x (960x600, 1024-stride NV12) directly from Doom's 8-bit indexed
+ * buffer into ION on VOP0 (left) and VOP1 (right) using a precomputed BT.709
+ * YUV palette LUT, centered and HIT-converged in hardware via disp_blend_t.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -50,7 +50,10 @@
 #define VIEW_X_2D ((TG_UI_W - VIEW_W_2D) / 2)
 #define VIEW_Y_2D ((TG_UI_H - VIEW_H_2D) / 2)
 
-/* 3D mode (timing 1901): 1280x720@60 per VOP (3x scale -> 960x600). */
+/* 3D mode (timing 1901): 1280x720@60 per VOP.
+ * Menus use full 1280x720 NV12 (stride 1280); gameplay uses 960x600 NV12
+ * (stride 1024, 256-byte aligned) centered in hardware at +160+60 via
+ * disp_blend_t.hoffset/voffset. */
 #define STEREO_TIMING_3D 1901
 #define STEREO_TIMING_2D_NATIVE 2011
 #define STEREO_W 1280
@@ -59,12 +62,13 @@
 #define STEREO_LUMA (STEREO_STRIDE * STEREO_H)
 #define STEREO_NV12_BYTES (STEREO_LUMA + STEREO_LUMA / 2)
 #define SCALE_3D 3
-#define VIEW_W_3D (DOOMGENERIC_RESX * SCALE_3D)
-#define VIEW_H_3D (DOOMGENERIC_RESY * SCALE_3D)
-#define VIEW_X_3D ((STEREO_W - VIEW_W_3D) / 2)
-#define VIEW_Y_3D ((STEREO_H - VIEW_H_3D) / 2)
+#define VIEW_W_3D (DOOMGENERIC_RESX * SCALE_3D) /* 960 */
+#define VIEW_H_3D (DOOMGENERIC_RESY * SCALE_3D) /* 600 */
+#define GAME_STRIDE 1024 /* 256-byte aligned (4 * 256) */
+#define GAME_LUMA (GAME_STRIDE * VIEW_H_3D)
+#define VIEW_X_3D ((STEREO_W - VIEW_W_3D) / 2) /* 160 */
+#define VIEW_Y_3D ((STEREO_H - VIEW_H_3D) / 2) /* 60 */
 
-#define DOOM_SBAR_Y 168
 #define STEREO_HIT_PX 2
 
 #define FRM_DESC_SZ 0x330
@@ -152,6 +156,10 @@ static struct {
     int busy[2][UI_FRAMES];
     uint64_t seq[2][UI_FRAMES];
     uint64_t next_seq[2];
+    int blend_valid[2];
+    int blend_en[2];
+    int blend_x[2];
+    int blend_y[2];
     pthread_mutex_t mu;
 } g_st;
 
@@ -217,21 +225,33 @@ static void stereo_reset_stale_3d(void) {
 
 static void stereo_vop_blend(int v, int enable, int hoffset, int voffset) {
     if (!g_st.disp[v] || !S.blending_set) return;
+    int hx = hoffset & ~1;
+    int vy = voffset & ~1;
+    if (g_st.blend_valid[v] && g_st.blend_en[v] == enable &&
+        g_st.blend_x[v] == hx && g_st.blend_y[v] == vy)
+        return;
     disp_blend_t b = { 0 };
     if (enable) {
         b.enable = 1;
         b.glb_alpha_en = 1;
         b.glb_alpha_val = 255;
-        b.hoffset = hoffset & ~1;
-        b.voffset = voffset & ~1;
+        b.hoffset = hx;
+        b.voffset = vy;
     }
-    if (S.blending_set(g_st.disp[v], g_st.plane[v], &b) != 0)
-        tgc_log('W', "doom", "stereo: vop %d blending_set(%d) failed", v, enable);
+    if (S.blending_set(g_st.disp[v], g_st.plane[v], &b) != 0) {
+        tgc_log('W', "doom", "stereo: vop %d blending_set(%d, %d, %d) failed", v, enable, hx, vy);
+    } else {
+        g_st.blend_valid[v] = 1;
+        g_st.blend_en[v] = enable;
+        g_st.blend_x[v] = hx;
+        g_st.blend_y[v] = vy;
+    }
 }
 
 static void stereo_timing_off(void) {
     if (!g_st.timing_on || !g_st.disp[0] || !S.timing_set) return;
     g_st.timing_on = 0;
+    g_st.blend_valid[0] = g_st.blend_valid[1] = 0;
     stereo_vop_blend(1, 0, 0, 0);
     stereo_vop_blend(0, 1, 0, 0);
     disp_timing_t t0 = { 0, 0, 0 };
@@ -291,6 +311,21 @@ static int on_pop_vop1(void *inst, int8_t plane, void *fb, void *user) {
     return 0;
 }
 
+static void set_desc_geom(void *d, uint32_t w, uint32_t h, uint32_t stride) {
+    uint32_t luma = stride * h;
+    U32(d, 0x28) = 2;
+    U32(d, 0x38) = w;
+    U32(d, 0x3c) = h;
+    U32(d, 0x40) = stride;
+    U32(d, 0x4c) = h;
+    U32(d, 0x50) = luma;
+    U32(d, 0x5c) = stride;
+    U32(d, 0x60) = luma;
+    U32(d, 0x68) = h / 2;
+    U32(d, 0x6c) = luma / 2;
+    U32(d, 0xb0) = 2;
+}
+
 static int acquire_vop_slot(int v) {
     int slot = -1;
     for (int t = 0; t < 50 && slot < 0; t++) {
@@ -346,6 +381,7 @@ static void downscale_1080_to_nv12_720(const uint32_t *src, uint8_t *out) {
 static void stereo_set_timing(int on) {
     if (!g_st.ready || !g_st.disp[0] || !S.timing_set) return;
     if (on && !g_st.timing_on) {
+        g_st.blend_valid[0] = g_st.blend_valid[1] = 0;
         stereo_vop_blend(1, 1, 0, 0);
         disp_timing_t t = { STEREO_TIMING_3D, 0, 0 };
         if (S.timing_set(g_st.disp[0], &t) == 0) {
@@ -379,20 +415,7 @@ static int alloc_vop_frames(tg_ui *ui, int v) {
             tgc_log('W', "doom", "stereo: vop %d ION map %d failed", v, i);
             return -1;
         }
-        /* Pre-fill letterbox border with NV12 black once so gameplay never clears it. */
-        memset(va, 16, STEREO_LUMA);
-        memset((uint8_t *)va + STEREO_LUMA, 128, STEREO_LUMA / 2);
-        U32(d, 0x28) = 2;
-        U32(d, 0x38) = STEREO_W;
-        U32(d, 0x3c) = STEREO_H;
-        U32(d, 0x40) = STEREO_STRIDE;
-        U32(d, 0x4c) = STEREO_H;
-        U32(d, 0x50) = STEREO_LUMA;
-        U32(d, 0x5c) = STEREO_STRIDE;
-        U32(d, 0x60) = STEREO_LUMA;
-        U32(d, 0x68) = STEREO_H / 2;
-        U32(d, 0x6c) = STEREO_LUMA / 2;
-        U32(d, 0xb0) = 2;
+        set_desc_geom(d, STEREO_W, STEREO_H, STEREO_STRIDE);
         g_st.desc[v][i] = d;
         g_st.va[v][i] = va;
     }
@@ -443,6 +466,7 @@ static void stereo_init(tg_ui *ui) {
 /* Disable and release VOP1 before restoring VOP0 to 2D timing so the display
  * controller cleanly leaves dual-VOP 1280x720 mode back to native 1920x1080. */
 static void stereo_close(void) {
+    g_st.blend_valid[0] = g_st.blend_valid[1] = 0;
     stereo_vop_blend(1, 0, 0, 0);
     if (g_st.disp[1] && S.release_plane) {
         int r = S.release_plane(g_st.disp[1], g_st.plane[1]);
@@ -454,17 +478,24 @@ static void stereo_close(void) {
 }
 
 /* Present g_ui->px (1920x1080): in 2D mode push via tg_ui_present; in 3D mode
- * downscale directly into 1280x720 NV12 ION buffers on both VOP0 and VOP1. */
+ * downscale directly into full 1280x720 NV12 ION buffers at (0, 0) on both VOPs. */
 static void present_mono(void) {
     if (g_st.timing_on && g_st.ready) {
+        stereo_vop_blend(0, 1, 0, 0);
+        stereo_vop_blend(1, 1, 0, 0);
         int s0 = acquire_vop_slot(0);
         int s1 = acquire_vop_slot(1);
         if (s0 >= 0) {
+            set_desc_geom(g_st.desc[0][s0], STEREO_W, STEREO_H, STEREO_STRIDE);
             downscale_1080_to_nv12_720(tg_ui_pixels(g_ui), g_st.va[0][s0]);
-            if (s1 >= 0) memcpy(g_st.va[1][s1], g_st.va[0][s0], STEREO_NV12_BYTES);
+            if (s1 >= 0) {
+                set_desc_geom(g_st.desc[1][s1], STEREO_W, STEREO_H, STEREO_STRIDE);
+                memcpy(g_st.va[1][s1], g_st.va[0][s0], STEREO_NV12_BYTES);
+            }
             push_vop_slot(0, s0);
             if (s1 >= 0) push_vop_slot(1, s1);
         } else if (s1 >= 0) {
+            set_desc_geom(g_st.desc[1][s1], STEREO_W, STEREO_H, STEREO_STRIDE);
             downscale_1080_to_nv12_720(tg_ui_pixels(g_ui), g_st.va[1][s1]);
             push_vop_slot(1, s1);
         }
@@ -967,12 +998,6 @@ static int run_menu(int pause_menu, int have_iwad) {
     }
 }
 
-static int clamp_even_x(int x, int max_x) {
-    if (x < 0) x = 0;
-    if (x > max_x) x = max_x;
-    return x & ~1;
-}
-
 static void blit_2d(uint32_t *px, const pixel_t *src_buf) {
     memset(px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
     if (!src_buf) return;
@@ -989,26 +1014,22 @@ static void blit_2d(uint32_t *px, const pixel_t *src_buf) {
     }
 }
 
-/* Direct 3x upscaling from Doom's 320x200 8-bit indexed buffer into a 1280x720
- * NV12 ION buffer using the precomputed BT.709 Y/U/V palette LUT.
- * Zero intermediate BGRA buffers, zero per-pixel multiplies, zero border clears. */
-static void blit_idx_nv12_720(uint8_t *va, const uint8_t *idx, int eye_sign) {
-    int max_x = STEREO_W - VIEW_W_3D;
-    int world_x = clamp_even_x(VIEW_X_3D - eye_sign * STEREO_HIT_PX, max_x);
-    int sbar_x  = clamp_even_x(VIEW_X_3D - eye_sign * (STEREO_HIT_PX + SCALE_3D * 2), max_x);
-    uint8_t *uv_base = va + STEREO_LUMA;
+/* Direct 3x upscaling from Doom's 320x200 8-bit indexed buffer into a 960x600
+ * (stride 1024) NV12 ION buffer using the precomputed BT.709 Y/U/V palette LUT.
+ * Centered and HIT-converged in hardware via disp_blend_t.hoffset/voffset. */
+static void blit_idx_nv12_960(uint8_t *va, const uint8_t *idx) {
+    uint8_t *uv_base = va + GAME_LUMA;
 
     for (int sy = 0; sy < DOOMGENERIC_RESY; sy += 2) {
         const uint8_t *s0 = idx + (size_t)sy * DOOMGENERIC_RESX;
         const uint8_t *s1 = s0 + DOOMGENERIC_RESX;
-        int dst_x = (sy >= DOOM_SBAR_Y) ? sbar_x : world_x;
-        int dy = VIEW_Y_3D + sy * SCALE_3D;
+        int dy = sy * SCALE_3D;
 
-        uint8_t *y0 = va + (size_t)dy * STEREO_STRIDE + dst_x;
-        uint8_t *y3 = y0 + (size_t)3 * STEREO_STRIDE;
-        uint8_t *c0 = uv_base + (size_t)(dy / 2) * STEREO_STRIDE + dst_x;
-        uint8_t *c1 = c0 + STEREO_STRIDE;
-        uint8_t *c2 = c1 + STEREO_STRIDE;
+        uint8_t *y0 = va + (size_t)dy * GAME_STRIDE;
+        uint8_t *y3 = y0 + (size_t)3 * GAME_STRIDE;
+        uint8_t *c0 = uv_base + (size_t)(dy / 2) * GAME_STRIDE;
+        uint8_t *c1 = c0 + GAME_STRIDE;
+        uint8_t *c2 = c1 + GAME_STRIDE;
 
         for (int sx = 0; sx < DOOMGENERIC_RESX; sx += 2) {
             uint8_t p00 = s0[sx], p01 = s0[sx + 1];
@@ -1048,10 +1069,10 @@ static void blit_idx_nv12_720(uint8_t *va, const uint8_t *idx, int eye_sign) {
             c2[dx + 4] = (uint8_t)u11;
             c2[dx + 5] = (uint8_t)v11;
         }
-        memcpy(y0 + STEREO_STRIDE, y0, VIEW_W_3D);
-        memcpy(y0 + 2 * STEREO_STRIDE, y0, VIEW_W_3D);
-        memcpy(y3 + STEREO_STRIDE, y3, VIEW_W_3D);
-        memcpy(y3 + 2 * STEREO_STRIDE, y3, VIEW_W_3D);
+        memcpy(y0 + GAME_STRIDE, y0, VIEW_W_3D);
+        memcpy(y0 + 2 * GAME_STRIDE, y0, VIEW_W_3D);
+        memcpy(y3 + GAME_STRIDE, y3, VIEW_W_3D);
+        memcpy(y3 + 2 * GAME_STRIDE, y3, VIEW_W_3D);
     }
 }
 
@@ -1066,14 +1087,18 @@ void DG_DrawFrame(void) {
 
 int DG_DrawMonoIndexed(const unsigned char *idx) {
     if (!g_ui || !g_st.timing_on || !g_st.ready) return 0;
+    stereo_vop_blend(0, 1, VIEW_X_3D, VIEW_Y_3D);
+    stereo_vop_blend(1, 1, VIEW_X_3D, VIEW_Y_3D);
     int s0 = acquire_vop_slot(0);
     int s1 = acquire_vop_slot(1);
     if (s0 >= 0) {
-        blit_idx_nv12_720(g_st.va[0][s0], idx, 0);
+        set_desc_geom(g_st.desc[0][s0], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
+        blit_idx_nv12_960(g_st.va[0][s0], idx);
         push_vop_slot(0, s0);
     }
     if (s1 >= 0) {
-        blit_idx_nv12_720(g_st.va[1][s1], idx, 0);
+        set_desc_geom(g_st.desc[1][s1], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
+        blit_idx_nv12_960(g_st.va[1][s1], idx);
         push_vop_slot(1, s1);
     }
     answer_snap();
@@ -1091,14 +1116,19 @@ void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right)
     int vop0_sign = dg_stereo_swap_eyes ? 1 : -1;
     int vop1_sign = dg_stereo_swap_eyes ? -1 : 1;
 
+    stereo_vop_blend(0, 1, VIEW_X_3D - vop0_sign * STEREO_HIT_PX, VIEW_Y_3D);
+    stereo_vop_blend(1, 1, VIEW_X_3D - vop1_sign * STEREO_HIT_PX, VIEW_Y_3D);
+
     int s0 = acquire_vop_slot(0);
     if (s0 >= 0) {
-        blit_idx_nv12_720(g_st.va[0][s0], vop0_src, vop0_sign);
+        set_desc_geom(g_st.desc[0][s0], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
+        blit_idx_nv12_960(g_st.va[0][s0], vop0_src);
         push_vop_slot(0, s0);
     }
     int s1 = acquire_vop_slot(1);
     if (s1 >= 0) {
-        blit_idx_nv12_720(g_st.va[1][s1], vop1_src, vop1_sign);
+        set_desc_geom(g_st.desc[1][s1], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
+        blit_idx_nv12_960(g_st.va[1][s1], vop1_src);
         push_vop_slot(1, s1);
     }
     answer_snap();
