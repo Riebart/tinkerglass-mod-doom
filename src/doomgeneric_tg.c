@@ -113,6 +113,9 @@ static int g_qh, g_qt;
 
 static unsigned char g_held_key[8];
 static int g_held[8];
+static int64_t g_held_at[8];
+static int g_saw_repeat[2];
+#define REPEAT_WATCHDOG_MS 600
 
 static const char *SKILL[] = { "Too young to die", "Not too rough", "Hurt me plenty", "Ultra-Violence", "Nightmare" };
 
@@ -750,6 +753,7 @@ static int raw_event(int timeout_ms, int *tgkey, int *value) {
             struct input_event ev;
             if (read(g_ui->key_fd[i], &ev, sizeof ev) != (ssize_t)sizeof ev) continue;
             if (ev.type != EV_KEY) continue;
+            if (ev.value == 2) g_saw_repeat[i] = 1;
             for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
                 if (strcmp(KEYMAP[k].dev, devs[i]) || KEYMAP[k].code != ev.code) continue;
                 *tgkey = KEYMAP[k].key;
@@ -771,9 +775,25 @@ static int doom_for(int key) {
     }
 }
 
+static int opposite_stick(int slot) {
+    switch (slot) {
+    case TG_UI_UP: return TG_UI_DOWN;
+    case TG_UI_DOWN: return TG_UI_UP;
+    case TG_UI_LEFT: return TG_UI_RIGHT;
+    case TG_UI_RIGHT: return TG_UI_LEFT;
+    default: return -1;
+    }
+}
+
 static void set_held(int slot, unsigned char doom, int down) {
     if (slot < 0 || slot >= 8) return;
     if (down) {
+        int opp = opposite_stick(slot);
+        if (opp >= 0 && g_held[opp]) {
+            g_held[opp] = 0;
+            enqueue(0, g_held_key[opp]);
+        }
+        g_held_at[slot] = tgc_mono_ms();
         if (g_held[slot] && g_held_key[slot] == doom) return;
         if (g_held[slot]) enqueue(0, g_held_key[slot]);
         g_held[slot] = 1;
@@ -790,28 +810,40 @@ static void use_tap(void) {
     enqueue(0, DOOM_USE);
 }
 
-/* Reconcile g_held[] against the kernel's live EVIOCGKEY bitmap so a dropped
- * evdev release event (SYN_DROPPED or diagonal stick transition) can never
- * leave movement or fire stuck. */
+/* Reconcile g_held[] against the kernel's live EVIOCGKEY bitmap and, on devices
+ * that emit EV_KEY repeats, an idle-repeat watchdog so a dropped release event
+ * on the 5-way joystick can never leave movement or fire stuck. */
 static void sync_held_keys(void) {
     static const char *devs[2] = { TG_KEY_BACK_DEV, TG_KEY_UP_DEV };
+    static int logged_err[2];
     uint8_t bits[2][(KEY_MAX + 7) / 8];
     int ok[2] = { 0, 0 };
+    int64_t now = tgc_mono_ms();
     if (!g_ui) return;
     for (int i = 0; i < 2; i++) {
         if (g_ui->key_fd[i] < 0) continue;
         memset(bits[i], 0, sizeof bits[i]);
-        if (ioctl(g_ui->key_fd[i], EVIOCGKEY(sizeof bits[i]), bits[i]) >= 0)
+        if (ioctl(g_ui->key_fd[i], EVIOCGKEY(sizeof bits[i]), bits[i]) >= 0) {
             ok[i] = 1;
+        } else if (!logged_err[i]) {
+            logged_err[i] = 1;
+            tgc_log('W', "doom", "EVIOCGKEY fd[%d] failed: %s", i, strerror(errno));
+        }
     }
     for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
         int slot = KEYMAP[k].key;
         int doom = doom_for(slot);
         if (!doom || !g_held[slot]) continue;
         int dev_idx = !strcmp(KEYMAP[k].dev, devs[0]) ? 0 : 1;
-        if (!ok[dev_idx]) continue;
-        int code = KEYMAP[k].code;
-        if (code >= 0 && code <= KEY_MAX && !(bits[dev_idx][code / 8] & (1u << (code % 8))))
+        int released = 0;
+        if (ok[dev_idx]) {
+            int code = KEYMAP[k].code;
+            if (code >= 0 && code <= KEY_MAX && !(bits[dev_idx][code / 8] & (1u << (code % 8))))
+                released = 1;
+        }
+        if (!released && g_saw_repeat[dev_idx] && now - g_held_at[slot] >= REPEAT_WATCHDOG_MS)
+            released = 1;
+        if (released)
             set_held(slot, doom, 0);
     }
 }
