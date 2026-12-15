@@ -40,12 +40,11 @@ jobs:
           SHORT_SHA="$(git -C mod rev-parse --short=7 HEAD)"
           NAME="tinkerglass-mod-${SAFE_BRANCH}-${SHORT_SHA}"
           mv platform/out/tinkerglass-mod.zip "platform/out/${NAME}.zip"
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "path=platform/out/${NAME}.zip" >> "$GITHUB_OUTPUT"
       - name: Upload mod archive
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.archive.outputs.name }}
           path: ${{ steps.archive.outputs.path }}
+          archive: false
           if-no-files-found: error
           retention-days: 14
