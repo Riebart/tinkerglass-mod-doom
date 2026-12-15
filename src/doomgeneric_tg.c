@@ -675,8 +675,15 @@ static void poll_game_keys(void) {
 }
 
 static void draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
-    tg_ui_list(g_ui, title, subtitle, items, n, sel,
-               "Up/Down selects  ·  Left/Right changes  ·  OK confirms");
+    tg_ui_screen s = { 0 };
+    s.focus = 1;
+    s.head.title = title;
+    s.head.status = subtitle;
+    s.items = items;
+    s.n = n;
+    s.sel = sel;
+    s.hint = "Up/Down selects  ·  Left/Right changes  ·  OK confirms";
+    tg_ui_pane(g_ui, &s);
     present_mono();
     answer_snap();
 }
@@ -703,16 +710,16 @@ static int run_menu(int pause_menu, int have_iwad) {
         tg_ui_item items[9];
         memset(items, 0, sizeof items);
         if (pause_menu) {
-            items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_LINK };
-            items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_LINK };
+            items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_ACTION };
+            items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_ACTION };
             items[2] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
             items[4] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
             items[5] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
             items[6] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
-            items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
         } else {
-            items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_LINK };
+            items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_ACTION };
             items[1] = (tg_ui_item){ "Episode", NULL, ep_txt, TG_ITEM_CHOICE };
             items[2] = (tg_ui_item){ "Skill", NULL, skill_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
@@ -720,7 +727,7 @@ static int run_menu(int pause_menu, int have_iwad) {
             items[5] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
             items[6] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
             items[7] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
-            items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
         }
         const char *sub = pause_menu ? "Paused"
             : "OK tap: doors. OK hold: menu. Back: fire.";
