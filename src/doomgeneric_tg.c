@@ -50,6 +50,7 @@
 
 /* 3D mode (timing 1901): 1280x720@60 per VOP (3x scale -> 960x600). */
 #define STEREO_TIMING_3D 1901
+#define STEREO_TIMING_2D_NATIVE 2011
 #define STEREO_W 1280
 #define STEREO_H 720
 #define STEREO_STRIDE 1280 /* 256-byte aligned (5 * 256) */
@@ -203,8 +204,10 @@ static void stereo_reset_stale_3d(void) {
         uint32_t zero = 0;
         if (S.device_open("/dev/dji_display", &zero, &dev) != 0) _exit(3);
         if (S.display_open(dev, &disp, 0) != 0) _exit(4);
-        disp_timing_t t = { 0, 0, 0 };
-        _exit(S.timing_set(disp, &t) == 0 ? 0 : 5);
+        disp_timing_t t0 = { 0, 0, 0 };
+        if (S.timing_set(disp, &t0) == 0) _exit(0);
+        disp_timing_t t1 = { STEREO_TIMING_2D_NATIVE, 0, 0 };
+        _exit(S.timing_set(disp, &t1) == 0 ? 0 : 5);
     }
     int st = -1;
     if (p > 0) waitpid(p, &st, 0);
@@ -212,11 +215,34 @@ static void stereo_reset_stale_3d(void) {
             p > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "failed");
 }
 
+static void stereo_vop1_blend(int enable) {
+    if (!g_st.disp[1] || !S.blending_set) return;
+    disp_blend_t b = { 0 };
+    if (enable) {
+        b.enable = 1;
+        b.glb_alpha_en = 1;
+        b.glb_alpha_val = 255;
+    }
+    if (S.blending_set(g_st.disp[1], g_st.plane[1], &b) != 0)
+        tgc_log('W', "doom", "stereo: vop 1 blending_set(%d) failed", enable);
+}
+
 static void stereo_timing_off(void) {
     if (!g_st.timing_on || !g_st.disp[0] || !S.timing_set) return;
     g_st.timing_on = 0;
-    disp_timing_t t = { 0, 0, 0 };
-    S.timing_set(g_st.disp[0], &t);
+    stereo_vop1_blend(0);
+    disp_timing_t t0 = { 0, 0, 0 };
+    int r = S.timing_set(g_st.disp[0], &t0);
+    if (r == 0) {
+        tgc_log('I', "doom", "stereo: VOP0 restored to 2D timing (0)");
+        return;
+    }
+    tgc_log('W', "doom", "stereo: VOP0 timing_set(0) failed (%d), retrying native %d",
+            r, STEREO_TIMING_2D_NATIVE);
+    disp_timing_t t1 = { STEREO_TIMING_2D_NATIVE, 0, 0 };
+    r = S.timing_set(g_st.disp[0], &t1);
+    tgc_log(r == 0 ? 'I' : 'E', "doom", "stereo: VOP0 timing_set(%d) -> %d",
+            STEREO_TIMING_2D_NATIVE, r);
 }
 
 static void on_term_signal(int sig) {
@@ -296,16 +322,17 @@ static void downscale_1080_to_720(const uint32_t *src, uint32_t *dst) {
 static void stereo_set_timing(int on) {
     if (!g_st.ready || !g_st.disp[0] || !S.timing_set) return;
     if (on && !g_st.timing_on) {
+        stereo_vop1_blend(1);
         disp_timing_t t = { STEREO_TIMING_3D, 0, 0 };
         if (S.timing_set(g_st.disp[0], &t) == 0) {
             g_st.timing_on = 1;
             tgc_log('I', "doom", "stereo 3D timing on (%d, 1280x720/eye)", STEREO_TIMING_3D);
         } else {
+            stereo_vop1_blend(0);
             tgc_log('W', "doom", "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
         }
     } else if (!on && g_st.timing_on) {
         stereo_timing_off();
-        tgc_log('I', "doom", "stereo 3D timing off (2D 1920x1080)");
     }
 }
 
@@ -386,9 +413,7 @@ static void stereo_init(tg_ui *ui) {
         stereo_fail_cleanup();
         return;
     }
-    disp_blend_t b = { .enable = 1, .glb_alpha_en = 1, .glb_alpha_val = 255 };
-    if (S.blending_set(g_st.disp[1], g_st.plane[1], &b) != 0)
-        tgc_log('W', "doom", "stereo: vop 1 blending_set failed");
+    stereo_vop1_blend(0);
     if (S.register_frame_cycle_callback(g_st.disp[0], g_st.plane[0], on_pop_vop0, NULL) != 0)
         tgc_log('W', "doom", "stereo: vop 0 frame-cycle callback failed");
     if (S.register_frame_cycle_callback(g_st.disp[1], g_st.plane[1], on_pop_vop1, NULL) != 0)
@@ -401,12 +426,16 @@ static void stereo_init(tg_ui *ui) {
     stereo_set_timing(dg_stereo_enabled);
 }
 
+/* Disable and release VOP1 before restoring VOP0 to 2D timing so the display
+ * controller cleanly leaves dual-VOP 1280x720 mode back to native 1920x1080. */
 static void stereo_close(void) {
-    stereo_timing_off();
+    stereo_vop1_blend(0);
     if (g_st.disp[1] && S.release_plane) {
-        S.release_plane(g_st.disp[1], g_st.plane[1]);
+        int r = S.release_plane(g_st.disp[1], g_st.plane[1]);
+        if (r != 0) tgc_log('W', "doom", "stereo: release_plane(vop 1) -> %d", r);
         g_st.disp[1] = NULL;
     }
+    stereo_timing_off();
     free(g_st.px[0]);
     free(g_st.px[1]);
     free(g_st.nv12);
