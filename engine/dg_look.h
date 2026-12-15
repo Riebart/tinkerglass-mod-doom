@@ -16,6 +16,9 @@ extern int dg_recenter;
 extern unsigned dg_yaw_base;
 extern int dg_yaw_base_valid;
 
+/* Poll live 100 Hz IMU head-look and buttons between 35 Hz game tics. */
+void DG_PollHeadLook(void);
+
 /* Stereoscopic 3D state. */
 /* 1: render left/right eyes in 3D mode (default). 0: mono 2D. */
 extern int dg_stereo_enabled;

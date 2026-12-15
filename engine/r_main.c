@@ -852,7 +852,15 @@ void R_SetupFrame (player_t* player)
     viewplayer = player;
     viewx = player->mo->x;
     viewy = player->mo->y;
-    viewangle = player->mo->angle + viewangleoffset;
+    if (dg_look_head && dg_yaw_base_valid && !dg_recenter)
+    {
+	int32_t delta_bam = (int32_t)(dg_yaw_delta * (4294967296.0 / 360.0));
+	viewangle = (angle_t)(dg_yaw_base - (angle_t)delta_bam) + viewangleoffset;
+    }
+    else
+    {
+	viewangle = player->mo->angle + viewangleoffset;
+    }
     extralight = player->extralight;
 
     viewz = player->viewz;

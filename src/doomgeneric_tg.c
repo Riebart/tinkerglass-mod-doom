@@ -71,6 +71,7 @@
 
 #define DOOM_SBAR_Y 168
 #define STEREO_HIT_PX 2
+#define TARGET_FRAME_US 16667 /* 60 Hz decoupled display/head-look cadence */
 
 #define FRM_DESC_SZ 0x330
 #define FRM_MEM 0x20
@@ -876,6 +877,11 @@ static void poll_game_keys(void) {
     }
 }
 
+void DG_PollHeadLook(void) {
+    if (dg_look_head) hub_poll();
+    poll_game_keys();
+}
+
 static void draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
     tg_ui_screen s = { 0 };
     s.focus = 1;
@@ -1178,18 +1184,21 @@ void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right)
 
 void DG_SleepMs(uint32_t ms) { usleep(ms * 1000); }
 
-uint32_t DG_GetTicksMs(void) {
+static int64_t mono_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint32_t)(t.tv_sec * 1000u + t.tv_nsec / 1000000u);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+uint32_t DG_GetTicksMs(void) {
+    return (uint32_t)(mono_us() / 1000);
 }
 
 int DG_GetKey(int *pressed, unsigned char *key) {
     static int polling;
     if (!polling) {
         polling = 1;
-        if (dg_look_head) hub_poll();
-        poll_game_keys();
+        DG_PollHeadLook();
         polling = 0;
     }
     if (g_qh == g_qt) return 0;
@@ -1250,12 +1259,24 @@ int main(void) {
                 dg_stereo_enabled ? "on" : "off", dg_stereo_ipd, dg_stereo_swap_eyes);
         doomgeneric_Create(9, argv);
     }
+    int64_t next_frame = mono_us();
     while (!g_quit) {
         if (g_pause) {
             g_pause = 0;
             if (!run_menu(1, 1)) g_quit = 1;
+            next_frame = mono_us();
         }
-        if (!g_quit) doomgeneric_Tick();
+        if (!g_quit) {
+            DG_PollHeadLook();
+            doomgeneric_Tick();
+            next_frame += TARGET_FRAME_US;
+            int64_t now = mono_us();
+            if (next_frame > now) {
+                usleep((useconds_t)(next_frame - now));
+            } else if (now - next_frame > TARGET_FRAME_US * 4) {
+                next_frame = now;
+            }
+        }
     }
     hub_close();
     stereo_close();
