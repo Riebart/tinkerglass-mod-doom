@@ -81,6 +81,7 @@ float dg_pitch_deg;
 int dg_recenter;
 unsigned dg_yaw_base;
 int dg_yaw_base_valid;
+int dg_jump_req;
 
 int dg_stereo_enabled = 1;
 int dg_stereo_eye = 0;
@@ -103,7 +104,12 @@ static int g_have_sample;
 static int g_ok_down;
 static int g_ok_menu;
 static int64_t g_ok_at;
+static int g_use_active;
+static int64_t g_use_until;
+static int64_t g_back_last_at;
 #define OK_HOLD_MS 600
+#define USE_HOLD_MS 120
+#define BACK_DBL_MS 350
 
 static unsigned char g_q_key[64];
 static unsigned char g_q_down[64];
@@ -545,6 +551,10 @@ static void release_held(void) {
         enqueue(0, g_held_key[i]);
         g_held[i] = 0;
     }
+    if (g_use_active) {
+        g_use_active = 0;
+        enqueue(0, DOOM_USE);
+    }
 }
 
 static float wrap_deg(float d) {
@@ -828,9 +838,14 @@ static void set_held(int slot, unsigned char doom, int down) {
     }
 }
 
+/* Hold DOOM_USE across several 35 Hz game tics so G_BuildTiccmd() always sees
+ * BT_USE (enqueuing keydown+keyup in the same frame cancels before a tic). */
 static void use_tap(void) {
-    enqueue(1, DOOM_USE);
-    enqueue(0, DOOM_USE);
+    if (!g_use_active) {
+        g_use_active = 1;
+        enqueue(1, DOOM_USE);
+    }
+    g_use_until = tgc_mono_ms() + USE_HOLD_MS;
 }
 
 /* Reconcile g_held[] against the kernel's live EVIOCGKEY bitmap and, on devices
@@ -873,12 +888,14 @@ static void sync_held_keys(void) {
 
 static void poll_game_keys(void) {
     int key, value;
+    int64_t now = tgc_mono_ms();
     while (raw_event(0, &key, &value)) {
+        now = tgc_mono_ms();
         if (key == TG_UI_OK) {
             if (value == 1) {
                 g_ok_down = 1;
                 g_ok_menu = 0;
-                g_ok_at = tgc_mono_ms();
+                g_ok_at = now;
             } else if (value == 0) {
                 int tap = g_ok_down && !g_ok_menu;
                 g_ok_down = 0;
@@ -886,12 +903,24 @@ static void poll_game_keys(void) {
             }
             continue;
         }
+        if (key == TG_UI_BACK && value == 1) {
+            if (g_back_last_at > 0 && now - g_back_last_at <= BACK_DBL_MS) {
+                dg_jump_req = 1;
+                g_back_last_at = 0;
+            } else {
+                g_back_last_at = now;
+            }
+        }
         int doom = doom_for(key);
         if (!doom) continue;
         set_held(key, doom, value == 1 || value == 2);
     }
     sync_held_keys();
-    if (g_ok_down && !g_ok_menu && tgc_mono_ms() - g_ok_at >= OK_HOLD_MS) {
+    if (g_use_active && now >= g_use_until) {
+        g_use_active = 0;
+        enqueue(0, DOOM_USE);
+    }
+    if (g_ok_down && !g_ok_menu && now - g_ok_at >= OK_HOLD_MS) {
         g_ok_menu = 1;
         g_ok_down = 0;
         g_pause = 1;
@@ -964,7 +993,7 @@ static int run_menu(int pause_menu, int have_iwad) {
                 items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
             }
             const char *sub = pause_menu ? "Paused"
-                : "OK tap: doors. OK hold: menu. Back: fire.";
+                : "OK tap: use. OK hold: menu. Back: fire (2x: jump).";
             draw_menu("Doom", sub, items, n, sel);
         } else {
             answer_snap();

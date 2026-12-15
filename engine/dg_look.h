@@ -16,6 +16,9 @@ extern int dg_recenter;
 extern unsigned dg_yaw_base;
 extern int dg_yaw_base_valid;
 
+/* Set to 1 on double-press Back; consumed by P_MovePlayer() when on ground. */
+extern int dg_jump_req;
+
 /* Poll live 100 Hz IMU head-look and buttons between 35 Hz game tics. */
 void DG_PollHeadLook(void);
 
