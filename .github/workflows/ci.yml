@@ -32,10 +32,20 @@ jobs:
         working-directory: platform
       - run: ./tg dev pack --dir=../mod
         working-directory: platform
+      - name: Name mod archive
+        id: archive
+        run: |
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          SAFE_BRANCH="$(echo "$BRANCH" | sed 's/[^A-Za-z0-9._-]/-/g')"
+          SHORT_SHA="$(git -C mod rev-parse --short=7 HEAD)"
+          NAME="tinkerglass-mod-${SAFE_BRANCH}-${SHORT_SHA}"
+          mv platform/out/tinkerglass-mod.zip "platform/out/${NAME}.zip"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "path=platform/out/${NAME}.zip" >> "$GITHUB_OUTPUT"
       - name: Upload mod archive
         uses: actions/upload-artifact@v7
         with:
-          name: tinkerglass-mod
-          path: platform/out/tinkerglass-mod.zip
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.path }}
           if-no-files-found: error
           retention-days: 14
