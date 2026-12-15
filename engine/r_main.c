@@ -861,13 +861,25 @@ void R_SetupFrame (player_t* player)
     viewcos = finecosine[viewangle>>ANGLETOFINESHIFT];
 
     /* Offset the camera horizontally along the right vector (viewsin, -viewcos)
-     * for stereoscopic left/right eye rendering. half_ipd <= 5 map units stays
-     * well inside the player's 16-unit collision radius. */
+     * for stereoscopic left/right eye rendering. 1 Doom unit ~= 34 mm, so
+     * half_ipd = (dg_stereo_ipd * FRACUNIT) / 4 gives ~68 mm IPD at default 4. */
     if (dg_stereo_enabled && dg_stereo_eye != 0 && dg_stereo_ipd > 0)
     {
-	fixed_t half_ipd = (dg_stereo_ipd * FRACUNIT) / 2;
-	viewx += FixedMul(half_ipd, viewsin) * dg_stereo_eye;
-	viewy -= FixedMul(half_ipd, viewcos) * dg_stereo_eye;
+	fixed_t half_ipd = (dg_stereo_ipd * FRACUNIT) / 4;
+	fixed_t nx = viewx + FixedMul(half_ipd, viewsin) * dg_stereo_eye;
+	fixed_t ny = viewy - FixedMul(half_ipd, viewcos) * dg_stereo_eye;
+
+	if (!(player->cheats & CF_NOCLIP))
+	{
+	    subsector_t *sub = R_PointInSubsector(nx, ny);
+	    if (sub != NULL && sub->sector != NULL &&
+		sub->sector->ceilingheight > viewz + (2 * FRACUNIT) &&
+		sub->sector->floorheight   < viewz - (2 * FRACUNIT))
+	    {
+		viewx = nx;
+		viewy = ny;
+	    }
+	}
     }
 	
     sscount = 0;

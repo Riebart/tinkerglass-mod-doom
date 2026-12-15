@@ -86,7 +86,15 @@
       "max": 10,
       "step": 1,
       "live": true,
-      "help": "Interpupillary distance in Doom map units."
+      "help": "Interpupillary distance (default 4 is ~68 mm human IPD)."
+    },
+    "swap_eyes": {
+      "type": "enum",
+      "label": "Eye Order",
+      "default": "Normal",
+      "options": ["Normal", "Swapped"],
+      "live": true,
+      "help": "Swap VOP0/VOP1 left/right eye routing if depth appears inverted."
     }
   },
   "data": {

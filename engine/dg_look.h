@@ -21,8 +21,10 @@ extern int dg_yaw_base_valid;
 extern int dg_stereo_enabled;
 /* Current render pass eye: -1 = left, 0 = mono/center, +1 = right. */
 extern int dg_stereo_eye;
-/* Interpupillary distance in Doom map units (1..10, default 4). */
+/* Interpupillary distance slider (1..10, default 4 => ~68 mm human IPD). */
 extern int dg_stereo_ipd;
+/* 1: swap VOP0/VOP1 eye routing (fixes pseudoscopic output if VOP0 is right eye). */
+extern int dg_stereo_swap_eyes;
 /* Set to 1 by R_RenderPlayerView when left-eye paletted buffer is ready. */
 extern int dg_have_stereo_left;
 /* Paletted 320x200 left-eye buffer captured during the first stereo pass. */

@@ -45,6 +45,8 @@
 #define VIEW_H (DOOMGENERIC_RESY * SCALE)
 #define VIEW_X ((TG_UI_W - VIEW_W) / 2)
 #define VIEW_Y ((TG_UI_H - VIEW_H) / 2)
+#define DOOM_SBAR_Y 168
+#define STEREO_HIT_PX 2
 
 #define STEREO_TIMING_3D 1901
 #define NV12_STRIDE 2048
@@ -65,6 +67,7 @@ int dg_yaw_base_valid;
 int dg_stereo_enabled = 1;
 int dg_stereo_eye = 0;
 int dg_stereo_ipd = 4;
+int dg_stereo_swap_eyes = 0;
 int dg_have_stereo_left = 0;
 
 static tg_ui *g_ui;
@@ -471,15 +474,16 @@ static void set_look(int head) {
 
 static void save_cfg(void) {
     char sens[8], ipd[8];
-    const char *keys[] = { "look", "sensitivity", "stereo", "ipd" };
-    const char *vals[4];
+    const char *keys[] = { "look", "sensitivity", "stereo", "ipd", "swap_eyes" };
+    const char *vals[5];
     snprintf(sens, sizeof sens, "%d", g_sens);
     snprintf(ipd, sizeof ipd, "%d", dg_stereo_ipd);
     vals[0] = dg_look_head ? "Head" : "Stick";
     vals[1] = sens;
     vals[2] = dg_stereo_enabled ? "On" : "Off";
     vals[3] = ipd;
-    tgc_cfg_set("maxde_doom", 4, keys, vals, NULL, NULL, 0);
+    vals[4] = dg_stereo_swap_eyes ? "Swapped" : "Normal";
+    tgc_cfg_set("maxde_doom", 5, keys, vals, NULL, NULL, 0);
 }
 
 static void load_cfg(void) {
@@ -496,6 +500,8 @@ static void load_cfg(void) {
         int n = atoi(v);
         if (n >= 1 && n <= 10) dg_stereo_ipd = n;
     }
+    if (tgc_cfg_get("maxde_doom", "swap_eyes", v, sizeof v) >= 0)
+        dg_stereo_swap_eyes = strcmp(v, "Swapped") == 0;
 }
 
 static int bundled_iwad(char *out, size_t n) {
@@ -677,9 +683,9 @@ static void draw_menu(const char *title, const char *subtitle, const tg_ui_item 
 
 /* 1 = start or resume, 0 = leave the app. `pause_menu` is the in-game one. */
 static int run_menu(int pause_menu, int have_iwad) {
-    static char sens_txt[8], ep_txt[4], skill_txt[24], look_txt[8], stereo_txt[8], ipd_txt[8];
+    static char sens_txt[8], ep_txt[4], skill_txt[24], look_txt[8], stereo_txt[8], ipd_txt[8], swap_txt[12];
     int sel = 0;
-    const int n = pause_menu ? 7 : 8;
+    const int n = pause_menu ? 8 : 9;
     if (!pause_menu && tgc_mono_ms() - g_ui->opened_ms < 400) {
         draw_menu("Doom", "One moment", NULL, 0, 0);
         while (tgc_mono_ms() - g_ui->opened_ms < 400) usleep(20000);
@@ -693,7 +699,8 @@ static int run_menu(int pause_menu, int have_iwad) {
         snprintf(look_txt, sizeof look_txt, "%s", dg_look_head ? "Head" : "Stick");
         snprintf(stereo_txt, sizeof stereo_txt, "%s", dg_stereo_enabled ? "On" : "Off");
         snprintf(ipd_txt, sizeof ipd_txt, "%d", dg_stereo_ipd);
-        tg_ui_item items[8];
+        snprintf(swap_txt, sizeof swap_txt, "%s", dg_stereo_swap_eyes ? "Swapped" : "Normal");
+        tg_ui_item items[9];
         memset(items, 0, sizeof items);
         if (pause_menu) {
             items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_LINK };
@@ -702,7 +709,8 @@ static int run_menu(int pause_menu, int have_iwad) {
             items[3] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
             items[4] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
             items[5] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
-            items[6] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[6] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
+            items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
         } else {
             items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_LINK };
             items[1] = (tg_ui_item){ "Episode", NULL, ep_txt, TG_ITEM_CHOICE };
@@ -711,7 +719,8 @@ static int run_menu(int pause_menu, int have_iwad) {
             items[4] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
             items[5] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
             items[6] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
-            items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[7] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
+            items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
         }
         const char *sub = pause_menu ? "Paused"
             : "OK tap: doors. OK hold: menu. Back: fire.";
@@ -753,7 +762,11 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (dg_stereo_ipd > 10) dg_stereo_ipd = 10;
                 save_cfg();
             }
-            if (sel == 6 && ok) return 0;
+            if (sel == 6 && dir) {
+                dg_stereo_swap_eyes = !dg_stereo_swap_eyes;
+                save_cfg();
+            }
+            if (sel == 7 && ok) return 0;
         } else {
             if (sel == 0 && ok) {
                 if (!have_iwad) {
@@ -798,16 +811,32 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (dg_stereo_ipd > 10) dg_stereo_ipd = 10;
                 save_cfg();
             }
-            if (sel == 7 && ok) return 0;
+            if (sel == 7 && dir) {
+                dg_stereo_swap_eyes = !dg_stereo_swap_eyes;
+                save_cfg();
+            }
+            if (sel == 8 && ok) return 0;
         }
     }
 }
 
-static void blit_into(uint32_t *px, const pixel_t *src_buf) {
+static int clamp_even_x(int x) {
+    int max_x = TG_UI_W - VIEW_W;
+    if (x < 0) x = 0;
+    if (x > max_x) x = max_x;
+    return x & ~1;
+}
+
+/* Blit 320x200 into 1920x1080 with optional Horizontal Image Translation (HIT)
+ * for comfortable world convergence (~4-5 m) and status-bar depth (~1.8 m). */
+static void blit_into(uint32_t *px, const pixel_t *src_buf, int eye_sign) {
     memset(px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
     if (!src_buf) return;
+    int world_x = clamp_even_x(VIEW_X - eye_sign * STEREO_HIT_PX);
+    int sbar_x  = clamp_even_x(VIEW_X - eye_sign * (STEREO_HIT_PX + SCALE * 2));
     for (int y = 0; y < DOOMGENERIC_RESY; y++) {
-        uint32_t *row = px + (size_t)(VIEW_Y + y * SCALE) * TG_UI_W + VIEW_X;
+        int dst_x = (y >= DOOM_SBAR_Y) ? sbar_x : world_x;
+        uint32_t *row = px + (size_t)(VIEW_Y + y * SCALE) * TG_UI_W + dst_x;
         const pixel_t *src = src_buf + (size_t)y * DOOMGENERIC_RESX;
         for (int x = 0; x < DOOMGENERIC_RESX; x++) {
             uint32_t p = src[x] | 0xFF000000u;
@@ -823,17 +852,22 @@ void DG_Init(void) {}
 
 void DG_DrawFrame(void) {
     if (!g_ui) return;
-    blit_into(tg_ui_pixels(g_ui), DG_ScreenBuffer);
+    blit_into(tg_ui_pixels(g_ui), DG_ScreenBuffer, 0);
     present_mono();
     answer_snap();
 }
 
 void DG_DrawStereoFrame(const pixel_t *left, const pixel_t *right) {
     if (!g_ui) return;
-    blit_into(tg_ui_pixels(g_ui), left);
+    const pixel_t *vop0_src = dg_stereo_swap_eyes ? right : left;
+    const pixel_t *vop1_src = dg_stereo_swap_eyes ? left : right;
+    int vop0_sign = dg_stereo_swap_eyes ? 1 : -1;
+    int vop1_sign = dg_stereo_swap_eyes ? -1 : 1;
+
+    blit_into(tg_ui_pixels(g_ui), vop0_src, vop0_sign);
     tg_ui_present(g_ui);
     if (g_st.timing_on && g_st.px_r) {
-        blit_into(g_st.px_r, right);
+        blit_into(g_st.px_r, vop1_src, vop1_sign);
         present_vop1(g_st.px_r);
     }
     answer_snap();
@@ -908,9 +942,9 @@ int main(void) {
         argv[7] = "1";
         argv[8] = "-nosound";
         argv[9] = NULL;
-        tgc_log('I', "doom", "start skill %s episode %s look %s stereo %s ipd %d",
+        tgc_log('I', "doom", "start skill %s episode %s look %s stereo %s ipd %d swap %d",
                 skill, episode, dg_look_head ? "head" : "stick",
-                dg_stereo_enabled ? "on" : "off", dg_stereo_ipd);
+                dg_stereo_enabled ? "on" : "off", dg_stereo_ipd, dg_stereo_swap_eyes);
         doomgeneric_Create(9, argv);
     }
     while (!g_quit) {
