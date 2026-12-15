@@ -1,18 +1,23 @@
 /*
- * Doom on the DJI Goggles 3.
+ * Doom on the DJI Goggles 3 (with native stereoscopic 3D).
  *
  * The screen and the buttons come from tg_ui. Head aim comes from the hub IMU.
  * Doom itself is doomgeneric, drawing 320x200; this file scales that into the
- * 1920x1080 canvas and turns the stick into Doom keys.
+ * 1920x1080 canvas per eye, drives VOP0 (left) and VOP1 (right) in 3D timing
+ * mode (timing 1901), and turns the stick into Doom keys.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -41,12 +46,26 @@
 #define VIEW_X ((TG_UI_W - VIEW_W) / 2)
 #define VIEW_Y ((TG_UI_H - VIEW_H) / 2)
 
+#define STEREO_TIMING_3D 1901
+#define NV12_STRIDE 2048
+#define NV12_LUMA (NV12_STRIDE * TG_UI_H)
+#define NV12_BYTES (NV12_LUMA + NV12_LUMA / 2)
+#define FRM_DESC_SZ 0x330
+#define FRM_MEM 0x20
+#define U32(p, o) (*(uint32_t *)((uint8_t *)(p) + (o)))
+#define PTR(p, o) (*(void **)((uint8_t *)(p) + (o)))
+
 int dg_look_head = 1;
 float dg_yaw_delta;
 float dg_pitch_deg;
 int dg_recenter;
 unsigned dg_yaw_base;
 int dg_yaw_base_valid;
+
+int dg_stereo_enabled = 1;
+int dg_stereo_eye = 0;
+int dg_stereo_ipd = 4;
+int dg_have_stereo_left = 0;
 
 static tg_ui *g_ui;
 static int g_quit;
@@ -73,6 +92,272 @@ static unsigned char g_held_key[8];
 static int g_held[8];
 
 static const char *SKILL[] = { "Too young to die", "Not too rough", "Hurt me plenty", "Ultra-Violence", "Nightmare" };
+
+/* ---- DJI Goggles 3 stereoscopic display (VOP1 + VOP0 3D timing) ---------- */
+
+typedef int (*pop_cb_t)(void *inst, int8_t plane, void *fb, void *user);
+
+typedef struct __attribute__((packed)) {
+    uint32_t res, fmt, bitdepth;
+} disp_timing_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t enable, glb_alpha_en, pre_blend, _pad0;
+    uint32_t glb_alpha_val;
+    uint8_t alg, order, _pad1[2];
+    uint32_t pos;
+    int32_t hoffset, voffset;
+} disp_blend_t;
+
+static struct {
+    int (*device_open)(const char *name, void *cfg, void **h);
+    int (*mem_alloc)(void *ion, void **mem, uint32_t size, uint32_t align, uint32_t a5, uint32_t a6);
+    int (*mem_map)(void *mem, void **va);
+    int (*display_open)(void *dev, void **disp, uint8_t vop);
+    int (*aquire_plane)(void *disp, uint8_t mode, int8_t *plane);
+    int (*release_plane)(void *disp, int8_t plane);
+    int (*register_frame_cycle_callback)(void *disp, int8_t plane, pop_cb_t cb, void *user);
+    int (*push_frame)(void *disp, int8_t plane, void *fb);
+    int (*blending_set)(void *disp, int8_t plane, void *cfg);
+    int (*timing_set)(void *disp, void *cfg);
+} S;
+
+static struct {
+    int ready;
+    int timing_on;
+    void *disp0;
+    void *disp1;
+    int8_t plane1;
+    void *desc[UI_FRAMES];
+    uint8_t *va[UI_FRAMES];
+    int busy[UI_FRAMES];
+    uint32_t *px_r;
+    uint8_t *nv12_r;
+    pthread_mutex_t mu;
+} g_st;
+
+static int stereo_load_hal(void) {
+    static int done;
+    if (done) return done > 0 ? 0 : -1;
+    done = -1;
+    void *h = dlopen("libduml_hal.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) return -1;
+#define L(f, n) do { *(void **)&S.f = dlsym(h, n); if (!S.f) return -1; } while (0)
+    L(device_open, "duss_hal_device_open");
+    L(mem_alloc, "duss_hal_mem_alloc");
+    L(mem_map, "duss_hal_mem_map");
+    L(display_open, "duss_hal_display_open");
+    L(aquire_plane, "duss_hal_display_aquire_plane");
+    L(release_plane, "duss_hal_display_release_plane");
+    L(register_frame_cycle_callback, "duss_hal_display_register_frame_cycle_callback");
+    L(push_frame, "duss_hal_display_push_frame");
+    L(blending_set, "duss_hal_display_plane_blending_set");
+    L(timing_set, "duss_hal_display_timing_set");
+#undef L
+    done = 1;
+    return 0;
+}
+
+/* Reset VOP0 to 2D timing if a previous stereo session was killed with SIGKILL. */
+static void stereo_reset_stale_3d(void) {
+    FILE *f = fopen("/proc/display/timing", "r");
+    if (!f) return;
+    char l[256];
+    int stale = 0;
+    while (fgets(l, sizeof l, f)) {
+        if (!strncmp(l, "VOP 0:", 6)) {
+            stale = strstr(l, " 1901 ") != NULL;
+            break;
+        }
+    }
+    fclose(f);
+    if (!stale) return;
+    pid_t p = fork();
+    if (p == 0) {
+        if (stereo_load_hal() < 0) _exit(2);
+        void *dev = NULL, *disp = NULL;
+        uint32_t zero = 0;
+        if (S.device_open("/dev/dji_display", &zero, &dev) != 0) _exit(3);
+        if (S.display_open(dev, &disp, 0) != 0) _exit(4);
+        disp_timing_t t = { 0, 0, 0 };
+        _exit(S.timing_set(disp, &t) == 0 ? 0 : 5);
+    }
+    int st = -1;
+    if (p > 0) waitpid(p, &st, 0);
+    tgc_log('I', "doom", "stale 3D timing reset: %s",
+            p > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "failed");
+}
+
+static void stereo_timing_off(void) {
+    if (!g_st.timing_on || !g_st.disp0 || !S.timing_set) return;
+    g_st.timing_on = 0;
+    disp_timing_t t = { 0, 0, 0 };
+    S.timing_set(g_st.disp0, &t);
+}
+
+static void on_term_signal(int sig) {
+    (void)sig;
+    stereo_timing_off();
+    _exit(128 + sig);
+}
+
+static int on_pop_vop1(void *inst, int8_t plane, void *fb, void *user) {
+    (void)inst; (void)plane; (void)user;
+    pthread_mutex_lock(&g_st.mu);
+    for (int i = 0; i < UI_FRAMES; i++) {
+        if (g_st.desc[i] == fb) g_st.busy[i] = 0;
+    }
+    pthread_mutex_unlock(&g_st.mu);
+    return 0;
+}
+
+static void to_nv12(const uint32_t *px, uint8_t *out) {
+    uint8_t *uv = out + NV12_LUMA;
+    for (int y = 0; y < TG_UI_H; y += 2) {
+        const uint32_t *r0 = px + (size_t)y * TG_UI_W, *r1 = r0 + TG_UI_W;
+        uint8_t *y0 = out + (size_t)y * NV12_STRIDE, *y1 = y0 + NV12_STRIDE;
+        uint8_t *c = uv + (size_t)(y / 2) * NV12_STRIDE;
+        for (int x = 0; x < TG_UI_W; x += 2) {
+            int rs = 0, gs = 0, bs = 0;
+            const uint32_t q[4] = { r0[x], r0[x + 1], r1[x], r1[x + 1] };
+            uint8_t *dst[4] = { &y0[x], &y0[x + 1], &y1[x], &y1[x + 1] };
+            for (int k = 0; k < 4; k++) {
+                int r = (q[k] >> 16) & 255, g = (q[k] >> 8) & 255, b = q[k] & 255;
+                *dst[k] = (uint8_t)(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
+                rs += r; gs += g; bs += b;
+            }
+            rs >>= 2; gs >>= 2; bs >>= 2;
+            c[x] = (uint8_t)(128 + ((-26 * rs - 87 * gs + 112 * bs + 128) >> 8));
+            c[x + 1] = (uint8_t)(128 + ((112 * rs - 102 * gs - 10 * bs + 128) >> 8));
+        }
+    }
+}
+
+static void stereo_set_timing(int on) {
+    if (!g_st.ready || !g_st.disp0 || !S.timing_set) return;
+    if (on && !g_st.timing_on) {
+        disp_timing_t t = { STEREO_TIMING_3D, 0, 0 };
+        if (S.timing_set(g_st.disp0, &t) == 0) {
+            g_st.timing_on = 1;
+            tgc_log('I', "doom", "stereo 3D timing on (%d)", STEREO_TIMING_3D);
+        } else {
+            tgc_log('W', "doom", "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
+        }
+    } else if (!on && g_st.timing_on) {
+        stereo_timing_off();
+        tgc_log('I', "doom", "stereo 3D timing off (2D)");
+    }
+}
+
+static void stereo_init(tg_ui *ui) {
+    if (!ui || !ui->dev || !ui->ion || !ui->disp) return;
+    if (stereo_load_hal() < 0) {
+        tgc_log('W', "doom", "stereo: HAL symbols unavailable, falling back to 2D");
+        dg_stereo_enabled = 0;
+        return;
+    }
+    pthread_mutex_init(&g_st.mu, NULL);
+    g_st.disp0 = ui->disp;
+    g_st.px_r = calloc((size_t)TG_UI_W * TG_UI_H, 4);
+    g_st.nv12_r = malloc(NV12_BYTES);
+    if (!g_st.px_r || !g_st.nv12_r) {
+        tgc_log('W', "doom", "stereo: out of memory");
+        dg_stereo_enabled = 0;
+        return;
+    }
+    for (int i = 0; i < UI_FRAMES; i++) {
+        void *d = calloc(1, FRM_DESC_SZ);
+        if (!d || S.mem_alloc(ui->ion, (void **)((uint8_t *)d + FRM_MEM), NV12_BYTES, 0x80, 0, 0) != 0) {
+            tgc_log('W', "doom", "stereo: ION alloc %d failed", i);
+            dg_stereo_enabled = 0;
+            return;
+        }
+        void *va = NULL;
+        S.mem_map(PTR(d, FRM_MEM), &va);
+        if (!va) {
+            tgc_log('W', "doom", "stereo: ION map %d failed", i);
+            dg_stereo_enabled = 0;
+            return;
+        }
+        U32(d, 0x28) = 2;
+        U32(d, 0x38) = TG_UI_W;
+        U32(d, 0x3c) = TG_UI_H;
+        U32(d, 0x40) = NV12_STRIDE;
+        U32(d, 0x4c) = TG_UI_H;
+        U32(d, 0x50) = NV12_LUMA;
+        U32(d, 0x5c) = NV12_STRIDE;
+        U32(d, 0x60) = NV12_LUMA;
+        U32(d, 0x68) = TG_UI_H / 2;
+        U32(d, 0x6c) = NV12_LUMA / 2;
+        U32(d, 0xb0) = 2;
+        g_st.desc[i] = d;
+        g_st.va[i] = va;
+    }
+    if (S.display_open(ui->dev, &g_st.disp1, 1) != 0) {
+        tgc_log('W', "doom", "stereo: display_open(vop 1) failed");
+        dg_stereo_enabled = 0;
+        return;
+    }
+    g_st.plane1 = 4;
+    if (S.aquire_plane(g_st.disp1, 6, &g_st.plane1) != 0) {
+        tgc_log('W', "doom", "stereo: acquire VIDEO0 on vop 1 failed");
+        g_st.disp1 = NULL;
+        dg_stereo_enabled = 0;
+        return;
+    }
+    disp_blend_t b = { .enable = 1, .glb_alpha_en = 1, .glb_alpha_val = 255 };
+    if (S.blending_set(g_st.disp1, g_st.plane1, &b) != 0)
+        tgc_log('W', "doom", "stereo: vop 1 blending_set failed");
+    if (S.register_frame_cycle_callback(g_st.disp1, g_st.plane1, on_pop_vop1, NULL) != 0)
+        tgc_log('W', "doom", "stereo: vop 1 frame-cycle callback failed");
+
+    g_st.ready = 1;
+    atexit(stereo_timing_off);
+    signal(SIGINT, on_term_signal);
+    signal(SIGTERM, on_term_signal);
+    stereo_set_timing(dg_stereo_enabled);
+}
+
+static void stereo_close(void) {
+    stereo_timing_off();
+    if (g_st.disp1 && S.release_plane) {
+        S.release_plane(g_st.disp1, g_st.plane1);
+        g_st.disp1 = NULL;
+    }
+    free(g_st.px_r);
+    free(g_st.nv12_r);
+    g_st.px_r = NULL;
+    g_st.nv12_r = NULL;
+    g_st.ready = 0;
+}
+
+static void present_vop1(const uint32_t *px) {
+    if (!g_st.ready || !g_st.disp1 || !px) return;
+    to_nv12(px, g_st.nv12_r);
+    int slot = -1;
+    for (int t = 0; t < 50 && slot < 0; t++) {
+        pthread_mutex_lock(&g_st.mu);
+        for (int i = 0; i < UI_FRAMES; i++) {
+            if (!g_st.busy[i]) { slot = i; g_st.busy[i] = 1; break; }
+        }
+        pthread_mutex_unlock(&g_st.mu);
+        if (slot < 0) usleep(10000);
+    }
+    if (slot < 0) return;
+    memcpy(g_st.va[slot], g_st.nv12_r, NV12_BYTES);
+    if (S.push_frame(g_st.disp1, g_st.plane1, g_st.desc[slot]) != 0) {
+        pthread_mutex_lock(&g_st.mu);
+        g_st.busy[slot] = 0;
+        pthread_mutex_unlock(&g_st.mu);
+    }
+}
+
+/* Present g_ui->px to VOP0, and duplicate it to VOP1 while 3D timing is active
+ * so menus and 2D screens stay in 3D timing without display-mode flicker. */
+static void present_mono(void) {
+    tg_ui_present(g_ui);
+    if (g_st.timing_on) present_vop1(tg_ui_pixels(g_ui));
+}
 
 static void enqueue(int down, unsigned char key) {
     int next = (g_qt + 1) % 64;
@@ -185,13 +470,16 @@ static void set_look(int head) {
 }
 
 static void save_cfg(void) {
-    char sens[8];
-    const char *keys[] = { "look", "sensitivity" };
-    const char *vals[2];
+    char sens[8], ipd[8];
+    const char *keys[] = { "look", "sensitivity", "stereo", "ipd" };
+    const char *vals[4];
     snprintf(sens, sizeof sens, "%d", g_sens);
+    snprintf(ipd, sizeof ipd, "%d", dg_stereo_ipd);
     vals[0] = dg_look_head ? "Head" : "Stick";
     vals[1] = sens;
-    tgc_cfg_set("maxde_doom", 2, keys, vals, NULL, NULL, 0);
+    vals[2] = dg_stereo_enabled ? "On" : "Off";
+    vals[3] = ipd;
+    tgc_cfg_set("maxde_doom", 4, keys, vals, NULL, NULL, 0);
 }
 
 static void load_cfg(void) {
@@ -201,6 +489,12 @@ static void load_cfg(void) {
     if (tgc_cfg_get("maxde_doom", "sensitivity", v, sizeof v) >= 0) {
         int n = atoi(v);
         if (n >= 1 && n <= 10) g_sens = n;
+    }
+    if (tgc_cfg_get("maxde_doom", "stereo", v, sizeof v) >= 0)
+        dg_stereo_enabled = strcmp(v, "Off") != 0;
+    if (tgc_cfg_get("maxde_doom", "ipd", v, sizeof v) >= 0) {
+        int n = atoi(v);
+        if (n >= 1 && n <= 10) dg_stereo_ipd = n;
     }
 }
 
@@ -377,15 +671,15 @@ static void poll_game_keys(void) {
 static void draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
     tg_ui_list(g_ui, title, subtitle, items, n, sel,
                "Up/Down selects  ·  Left/Right changes  ·  OK confirms");
-    tg_ui_present(g_ui);
+    present_mono();
     answer_snap();
 }
 
 /* 1 = start or resume, 0 = leave the app. `pause_menu` is the in-game one. */
 static int run_menu(int pause_menu, int have_iwad) {
-    static char sens_txt[8], ep_txt[4], skill_txt[24], look_txt[8];
+    static char sens_txt[8], ep_txt[4], skill_txt[24], look_txt[8], stereo_txt[8], ipd_txt[8];
     int sel = 0;
-    const int n = pause_menu ? 5 : 6;
+    const int n = pause_menu ? 7 : 8;
     if (!pause_menu && tgc_mono_ms() - g_ui->opened_ms < 400) {
         draw_menu("Doom", "One moment", NULL, 0, 0);
         while (tgc_mono_ms() - g_ui->opened_ms < 400) usleep(20000);
@@ -397,21 +691,27 @@ static int run_menu(int pause_menu, int have_iwad) {
         snprintf(ep_txt, sizeof ep_txt, "%d", g_episode);
         snprintf(skill_txt, sizeof skill_txt, "%s", SKILL[g_skill - 1]);
         snprintf(look_txt, sizeof look_txt, "%s", dg_look_head ? "Head" : "Stick");
-        tg_ui_item items[6];
+        snprintf(stereo_txt, sizeof stereo_txt, "%s", dg_stereo_enabled ? "On" : "Off");
+        snprintf(ipd_txt, sizeof ipd_txt, "%d", dg_stereo_ipd);
+        tg_ui_item items[8];
         memset(items, 0, sizeof items);
         if (pause_menu) {
             items[0] = (tg_ui_item){ "Continue", NULL, NULL, TG_ITEM_LINK };
             items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_LINK };
             items[2] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[4] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[4] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
+            items[5] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
+            items[6] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
         } else {
             items[0] = (tg_ui_item){ "Play", have_iwad ? NULL : "No IWAD", NULL, TG_ITEM_LINK };
             items[1] = (tg_ui_item){ "Episode", NULL, ep_txt, TG_ITEM_CHOICE };
             items[2] = (tg_ui_item){ "Skill", NULL, skill_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[4] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[5] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
+            items[5] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
+            items[6] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
+            items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_LINK };
         }
         const char *sub = pause_menu ? "Paused"
             : "OK tap: doors. OK hold: menu. Back: fire.";
@@ -442,12 +742,23 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (dg_look_head && g_have_sample) apply_sample(g_last_yaw, g_last_pitch);
                 save_cfg();
             }
-            if (sel == 4 && ok) return 0;
+            if (sel == 4 && dir) {
+                dg_stereo_enabled = !dg_stereo_enabled;
+                stereo_set_timing(dg_stereo_enabled);
+                save_cfg();
+            }
+            if (sel == 5 && dir) {
+                dg_stereo_ipd += dir;
+                if (dg_stereo_ipd < 1) dg_stereo_ipd = 1;
+                if (dg_stereo_ipd > 10) dg_stereo_ipd = 10;
+                save_cfg();
+            }
+            if (sel == 6 && ok) return 0;
         } else {
             if (sel == 0 && ok) {
                 if (!have_iwad) {
                     tg_ui_message(g_ui, "No IWAD", "The shareware WAD is missing. Or upload an IWAD in the app.");
-                    tg_ui_present(g_ui);
+                    present_mono();
                     answer_snap();
                     for (;;) {
                         int k, v;
@@ -476,18 +787,28 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (g_sens > 10) g_sens = 10;
                 save_cfg();
             }
-            if (sel == 5 && ok) return 0;
+            if (sel == 5 && dir) {
+                dg_stereo_enabled = !dg_stereo_enabled;
+                stereo_set_timing(dg_stereo_enabled);
+                save_cfg();
+            }
+            if (sel == 6 && dir) {
+                dg_stereo_ipd += dir;
+                if (dg_stereo_ipd < 1) dg_stereo_ipd = 1;
+                if (dg_stereo_ipd > 10) dg_stereo_ipd = 10;
+                save_cfg();
+            }
+            if (sel == 7 && ok) return 0;
         }
     }
 }
 
-static void blit_frame(void) {
-    uint32_t *px = tg_ui_pixels(g_ui);
+static void blit_into(uint32_t *px, const pixel_t *src_buf) {
     memset(px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
-    if (!DG_ScreenBuffer) return;
+    if (!src_buf) return;
     for (int y = 0; y < DOOMGENERIC_RESY; y++) {
         uint32_t *row = px + (size_t)(VIEW_Y + y * SCALE) * TG_UI_W + VIEW_X;
-        const pixel_t *src = DG_ScreenBuffer + (size_t)y * DOOMGENERIC_RESX;
+        const pixel_t *src = src_buf + (size_t)y * DOOMGENERIC_RESX;
         for (int x = 0; x < DOOMGENERIC_RESX; x++) {
             uint32_t p = src[x] | 0xFF000000u;
             uint32_t *d = row + x * SCALE;
@@ -502,8 +823,19 @@ void DG_Init(void) {}
 
 void DG_DrawFrame(void) {
     if (!g_ui) return;
-    blit_frame();
+    blit_into(tg_ui_pixels(g_ui), DG_ScreenBuffer);
+    present_mono();
+    answer_snap();
+}
+
+void DG_DrawStereoFrame(const pixel_t *left, const pixel_t *right) {
+    if (!g_ui) return;
+    blit_into(tg_ui_pixels(g_ui), left);
     tg_ui_present(g_ui);
+    if (g_st.timing_on && g_st.px_r) {
+        blit_into(g_st.px_r, right);
+        present_vop1(g_st.px_r);
+    }
     answer_snap();
 }
 
@@ -535,17 +867,20 @@ void DG_SetWindowTitle(const char *title) { (void)title; }
 int main(void) {
     char iwad[512];
     int have;
+    stereo_reset_stale_3d();
     g_ui = tg_ui_open("doom");
     if (!g_ui) {
         tgc_log('E', "doom", "no screen");
         return 1;
     }
     load_cfg();
+    stereo_init(g_ui);
     have = find_iwad(iwad, sizeof iwad);
     tgc_log('I', "doom", "iwad %s (%s)", iwad, have ? "ok" : "missing");
     if (dg_look_head) hub_open();
     if (!run_menu(0, have)) {
         hub_close();
+        stereo_close();
         tg_ui_close(g_ui);
         return 0;
     }
@@ -573,8 +908,9 @@ int main(void) {
         argv[7] = "1";
         argv[8] = "-nosound";
         argv[9] = NULL;
-        tgc_log('I', "doom", "start skill %s episode %s look %s", skill, episode,
-                dg_look_head ? "head" : "stick");
+        tgc_log('I', "doom", "start skill %s episode %s look %s stereo %s ipd %d",
+                skill, episode, dg_look_head ? "head" : "stick",
+                dg_stereo_enabled ? "on" : "off", dg_stereo_ipd);
         doomgeneric_Create(9, argv);
     }
     while (!g_quit) {
@@ -585,6 +921,7 @@ int main(void) {
         if (!g_quit) doomgeneric_Tick();
     }
     hub_close();
+    stereo_close();
     tg_ui_close(g_ui);
     return 0;
 }

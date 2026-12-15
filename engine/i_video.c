@@ -38,6 +38,7 @@ rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 #include "doomkeys.h"
 
 #include "doomgeneric.h"
+#include "dg_look.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -47,6 +48,11 @@ rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 #include <stdarg.h>
 
 #include <sys/types.h>
+
+extern void DG_DrawStereoFrame(const pixel_t *left, const pixel_t *right);
+
+unsigned char dg_left_video_buf[SCREENWIDTH * SCREENHEIGHT];
+static pixel_t dg_left_screen_buf[DOOMGENERIC_RESX * DOOMGENERIC_RESY];
 
 //#define CMAP256
 
@@ -314,28 +320,19 @@ void I_UpdateNoBlit (void)
 {
 }
 
-//
-// I_FinishUpdate
-//
-
-void I_FinishUpdate (void)
+static void convert_video_buffer (unsigned char *src_buf, pixel_t *dst_buf)
 {
     int y;
     int x_offset, y_offset, x_offset_end;
     unsigned char *line_in, *line_out;
 
-    /* Offsets in case FB is bigger than DOOM */
-    /* 600 = s_Fb heigt, 200 screenheight */
-    /* 600 = s_Fb heigt, 200 screenheight */
-    /* 2048 =s_Fb width, 320 screenwidth */
     y_offset     = (((s_Fb.yres - (SCREENHEIGHT * fb_scaling)) * s_Fb.bits_per_pixel/8)) / 2;
-    x_offset     = (((s_Fb.xres - (SCREENWIDTH  * fb_scaling)) * s_Fb.bits_per_pixel/8)) / 2; // XXX: siglent FB hack: /4 instead of /2, since it seems to handle the resolution in a funny way
-    //x_offset     = 0;
+    x_offset     = (((s_Fb.xres - (SCREENWIDTH  * fb_scaling)) * s_Fb.bits_per_pixel/8)) / 2;
     x_offset_end = ((s_Fb.xres - (SCREENWIDTH  * fb_scaling)) * s_Fb.bits_per_pixel/8) - x_offset;
+    (void)y_offset;
 
-    /* DRAW SCREEN */
-    line_in  = (unsigned char *) I_VideoBuffer;
-    line_out = (unsigned char *) DG_ScreenBuffer;
+    line_in  = src_buf;
+    line_out = (unsigned char *) dst_buf;
 
     y = SCREENHEIGHT;
 
@@ -346,7 +343,7 @@ void I_FinishUpdate (void)
             line_out += x_offset;
 #ifdef CMAP256
             if (fb_scaling == 1) {
-                memcpy(line_out, line_in, SCREENWIDTH); /* fb_width is bigger than Doom SCREENWIDTH... */
+                memcpy(line_out, line_in, SCREENWIDTH);
             } else {
                 int j;
 
@@ -358,15 +355,31 @@ void I_FinishUpdate (void)
                 }
             }
 #else
-            //cmap_to_rgb565((void*)line_out, (void*)line_in, SCREENWIDTH);
             cmap_to_fb((void*)line_out, (void*)line_in, SCREENWIDTH);
 #endif
             line_out += (SCREENWIDTH * fb_scaling * (s_Fb.bits_per_pixel/8)) + x_offset_end;
         }
         line_in += SCREENWIDTH;
     }
+}
 
-	DG_DrawFrame();
+//
+// I_FinishUpdate
+//
+
+void I_FinishUpdate (void)
+{
+    if (dg_stereo_enabled && dg_have_stereo_left)
+    {
+        dg_have_stereo_left = 0;
+        convert_video_buffer(dg_left_video_buf, dg_left_screen_buf);
+        convert_video_buffer((unsigned char *) I_VideoBuffer, DG_ScreenBuffer);
+        DG_DrawStereoFrame(dg_left_screen_buf, DG_ScreenBuffer);
+        return;
+    }
+
+    convert_video_buffer((unsigned char *) I_VideoBuffer, DG_ScreenBuffer);
+    DG_DrawFrame();
 }
 
 //
@@ -388,19 +401,6 @@ void I_ReadScreen (byte* scr)
 void I_SetPalette (byte* palette)
 {
 	int i;
-	//col_t* c;
-
-	//for (i = 0; i < 256; i++)
-	//{
-	//	c = (col_t*)palette;
-
-	//	rgb565_palette[i] = GFX_RGB565(gammatable[usegamma][c->r],
-	//								   gammatable[usegamma][c->g],
-	//								   gammatable[usegamma][c->b]);
-
-	//	palette += 3;
-	//}
-    
 
     /* performance boost:
      * map to the right pixel format over here! */

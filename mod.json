@@ -69,6 +69,24 @@
       "max": 10,
       "step": 1,
       "live": true
+    },
+    "stereo": {
+      "type": "enum",
+      "label": "Stereo 3D",
+      "default": "On",
+      "options": ["On", "Off"],
+      "live": true,
+      "help": "Render stereoscopic 3D across VOP0 (left eye) and VOP1 (right eye) using 3D display timing."
+    },
+    "ipd": {
+      "type": "int",
+      "label": "Eye Separation",
+      "default": 4,
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "live": true,
+      "help": "Interpupillary distance in Doom map units."
     }
   },
   "data": {
