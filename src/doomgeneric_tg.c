@@ -69,6 +69,7 @@
 #define VIEW_X_3D ((STEREO_W - VIEW_W_3D) / 2) /* 160 */
 #define VIEW_Y_3D ((STEREO_H - VIEW_H_3D) / 2) /* 60 */
 
+#define DOOM_SBAR_Y 168
 #define STEREO_HIT_PX 2
 
 #define FRM_DESC_SZ 0x330
@@ -1016,14 +1017,18 @@ static void blit_2d(uint32_t *px, const pixel_t *src_buf) {
 
 /* Direct 3x upscaling from Doom's 320x200 8-bit indexed buffer into a 960x600
  * (stride 1024) NV12 ION buffer using the precomputed BT.709 Y/U/V palette LUT.
- * Centered and HIT-converged in hardware via disp_blend_t.hoffset/voffset. */
-static void blit_idx_nv12_960(uint8_t *va, const uint8_t *idx) {
+ * World is centered and HIT-converged in hardware via disp_blend_t; the bottom
+ * HUD status bar (sy >= DOOM_SBAR_Y) gets additional crossed disparity so it
+ * sits comfortably closer to the viewer than the weapon hand. */
+static void blit_idx_nv12_960(uint8_t *va, const uint8_t *idx, int eye_sign) {
     uint8_t *uv_base = va + GAME_LUMA;
+    int sbar_shift = -eye_sign * (3 + dg_stereo_ipd / 2);
 
     for (int sy = 0; sy < DOOMGENERIC_RESY; sy += 2) {
         const uint8_t *s0 = idx + (size_t)sy * DOOMGENERIC_RESX;
         const uint8_t *s1 = s0 + DOOMGENERIC_RESX;
         int dy = sy * SCALE_3D;
+        int shift = (sy >= DOOM_SBAR_Y) ? sbar_shift : 0;
 
         uint8_t *y0 = va + (size_t)dy * GAME_STRIDE;
         uint8_t *y3 = y0 + (size_t)3 * GAME_STRIDE;
@@ -1032,21 +1037,26 @@ static void blit_idx_nv12_960(uint8_t *va, const uint8_t *idx) {
         uint8_t *c2 = c1 + GAME_STRIDE;
 
         for (int sx = 0; sx < DOOMGENERIC_RESX; sx += 2) {
-            uint8_t p00 = s0[sx], p01 = s0[sx + 1];
-            uint8_t p10 = s1[sx], p11 = s1[sx + 1];
+            int ix0 = sx - shift;
+            int ix1 = ix0 + 1;
+            int in0 = (unsigned)ix0 < DOOMGENERIC_RESX;
+            int in1 = (unsigned)ix1 < DOOMGENERIC_RESX;
 
-            uint8_t l00 = dg_pal_y[p00], l01 = dg_pal_y[p01];
-            uint8_t l10 = dg_pal_y[p10], l11 = dg_pal_y[p11];
+            uint8_t l00 = in0 ? dg_pal_y[s0[ix0]] : 16;
+            uint8_t l01 = in1 ? dg_pal_y[s0[ix1]] : 16;
+            uint8_t l10 = in0 ? dg_pal_y[s1[ix0]] : 16;
+            uint8_t l11 = in1 ? dg_pal_y[s1[ix1]] : 16;
+
             int dx = sx * SCALE_3D;
             y0[dx] = l00; y0[dx + 1] = l00; y0[dx + 2] = l00;
             y0[dx + 3] = l01; y0[dx + 4] = l01; y0[dx + 5] = l01;
             y3[dx] = l10; y3[dx + 1] = l10; y3[dx + 2] = l10;
             y3[dx + 3] = l11; y3[dx + 4] = l11; y3[dx + 5] = l11;
 
-            int u00 = dg_pal_u[p00], v00 = dg_pal_v[p00];
-            int u01 = dg_pal_u[p01], v01 = dg_pal_v[p01];
-            int u10 = dg_pal_u[p10], v10 = dg_pal_v[p10];
-            int u11 = dg_pal_u[p11], v11 = dg_pal_v[p11];
+            int u00 = in0 ? dg_pal_u[s0[ix0]] : 128, v00 = in0 ? dg_pal_v[s0[ix0]] : 128;
+            int u01 = in1 ? dg_pal_u[s0[ix1]] : 128, v01 = in1 ? dg_pal_v[s0[ix1]] : 128;
+            int u10 = in0 ? dg_pal_u[s1[ix0]] : 128, v10 = in0 ? dg_pal_v[s1[ix0]] : 128;
+            int u11 = in1 ? dg_pal_u[s1[ix1]] : 128, v11 = in1 ? dg_pal_v[s1[ix1]] : 128;
 
             c0[dx]     = (uint8_t)u00;
             c0[dx + 1] = (uint8_t)v00;
@@ -1093,12 +1103,12 @@ int DG_DrawMonoIndexed(const unsigned char *idx) {
     int s1 = acquire_vop_slot(1);
     if (s0 >= 0) {
         set_desc_geom(g_st.desc[0][s0], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
-        blit_idx_nv12_960(g_st.va[0][s0], idx);
+        blit_idx_nv12_960(g_st.va[0][s0], idx, 0);
         push_vop_slot(0, s0);
     }
     if (s1 >= 0) {
         set_desc_geom(g_st.desc[1][s1], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
-        blit_idx_nv12_960(g_st.va[1][s1], idx);
+        blit_idx_nv12_960(g_st.va[1][s1], idx, 0);
         push_vop_slot(1, s1);
     }
     answer_snap();
@@ -1122,13 +1132,13 @@ void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right)
     int s0 = acquire_vop_slot(0);
     if (s0 >= 0) {
         set_desc_geom(g_st.desc[0][s0], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
-        blit_idx_nv12_960(g_st.va[0][s0], vop0_src);
+        blit_idx_nv12_960(g_st.va[0][s0], vop0_src, vop0_sign);
         push_vop_slot(0, s0);
     }
     int s1 = acquire_vop_slot(1);
     if (s1 >= 0) {
         set_desc_geom(g_st.desc[1][s1], VIEW_W_3D, VIEW_H_3D, GAME_STRIDE);
-        blit_idx_nv12_960(g_st.va[1][s1], vop1_src);
+        blit_idx_nv12_960(g_st.va[1][s1], vop1_src, vop1_sign);
         push_vop_slot(1, s1);
     }
     answer_snap();
