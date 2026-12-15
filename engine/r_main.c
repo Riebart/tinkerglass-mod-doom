@@ -29,6 +29,7 @@
 
 #include "doomdef.h"
 #include "d_loop.h"
+#include "hu_stuff.h"
 #include "i_video.h"
 
 #include "m_bbox.h"
@@ -943,6 +944,7 @@ void R_RenderPlayerView (player_t* player)
     {
 	dg_stereo_eye = -1;
 	R_RenderPlayerViewSingle (player);
+	HU_Drawer ();
 	memcpy (dg_left_video_buf, I_VideoBuffer, SCREENWIDTH * SCREENHEIGHT);
 	dg_have_stereo_left = 1;
 

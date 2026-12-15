@@ -71,7 +71,7 @@ int dg_stereo_swap_eyes = 0;
 int dg_have_stereo_left = 0;
 
 static tg_ui *g_ui;
-static int g_quit;
+static volatile sig_atomic_t g_quit;
 static int g_pause;
 static int g_skill = 3;
 static int g_episode = 1;
@@ -113,6 +113,8 @@ typedef struct __attribute__((packed)) {
 } disp_blend_t;
 
 static struct {
+    int (*initialize)(void *cfg);
+    void *attach_disp;
     int (*device_open)(const char *name, void *cfg, void **h);
     int (*mem_alloc)(void *ion, void **mem, uint32_t size, uint32_t align, uint32_t a5, uint32_t a6);
     int (*mem_map)(void *mem, void **va);
@@ -134,6 +136,8 @@ static struct {
     void *desc[UI_FRAMES];
     uint8_t *va[UI_FRAMES];
     int busy[UI_FRAMES];
+    uint64_t seq[UI_FRAMES];
+    uint64_t next_seq;
     uint32_t *px_r;
     uint8_t *nv12_r;
     pthread_mutex_t mu;
@@ -146,6 +150,8 @@ static int stereo_load_hal(void) {
     void *h = dlopen("libduml_hal.so", RTLD_NOW | RTLD_GLOBAL);
     if (!h) return -1;
 #define L(f, n) do { *(void **)&S.f = dlsym(h, n); if (!S.f) return -1; } while (0)
+    L(initialize, "duss_hal_initialize");
+    S.attach_disp = dlsym(h, "duss_hal_attach_disp");
     L(device_open, "duss_hal_device_open");
     L(mem_alloc, "duss_hal_mem_alloc");
     L(mem_map, "duss_hal_mem_map");
@@ -178,6 +184,10 @@ static void stereo_reset_stale_3d(void) {
     pid_t p = fork();
     if (p == 0) {
         if (stereo_load_hal() < 0) _exit(2);
+        struct { uint32_t ver, flags; void *attach[16]; } cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.attach[0] = S.attach_disp;
+        if (S.initialize(&cfg) != 0) _exit(6);
         void *dev = NULL, *disp = NULL;
         uint32_t zero = 0;
         if (S.device_open("/dev/dji_display", &zero, &dev) != 0) _exit(3);
@@ -200,15 +210,26 @@ static void stereo_timing_off(void) {
 
 static void on_term_signal(int sig) {
     (void)sig;
-    stereo_timing_off();
-    _exit(128 + sig);
+    g_quit = 1;
 }
 
 static int on_pop_vop1(void *inst, int8_t plane, void *fb, void *user) {
     (void)inst; (void)plane; (void)user;
     pthread_mutex_lock(&g_st.mu);
+    uint64_t pop_seq = 0;
     for (int i = 0; i < UI_FRAMES; i++) {
-        if (g_st.desc[i] == fb) g_st.busy[i] = 0;
+        if (g_st.desc[i] == fb) {
+            pop_seq = g_st.seq[i];
+            g_st.busy[i] = 0;
+            break;
+        }
+    }
+    /* Reclaim any older frames dropped by VOP1 without a callback. */
+    if (pop_seq > 0) {
+        for (int i = 0; i < UI_FRAMES; i++) {
+            if (g_st.busy[i] && g_st.seq[i] < pop_seq)
+                g_st.busy[i] = 0;
+        }
     }
     pthread_mutex_unlock(&g_st.mu);
     return 0;
@@ -252,8 +273,21 @@ static void stereo_set_timing(int on) {
     }
 }
 
+static void stereo_fail_cleanup(void) {
+    free(g_st.px_r);
+    free(g_st.nv12_r);
+    g_st.px_r = NULL;
+    g_st.nv12_r = NULL;
+    g_st.disp1 = NULL;
+    g_st.ready = 0;
+    dg_stereo_enabled = 0;
+}
+
 static void stereo_init(tg_ui *ui) {
-    if (!ui || !ui->dev || !ui->ion || !ui->disp) return;
+    if (!ui || !ui->dev || !ui->ion || !ui->disp) {
+        dg_stereo_enabled = 0;
+        return;
+    }
     if (stereo_load_hal() < 0) {
         tgc_log('W', "doom", "stereo: HAL symbols unavailable, falling back to 2D");
         dg_stereo_enabled = 0;
@@ -265,21 +299,21 @@ static void stereo_init(tg_ui *ui) {
     g_st.nv12_r = malloc(NV12_BYTES);
     if (!g_st.px_r || !g_st.nv12_r) {
         tgc_log('W', "doom", "stereo: out of memory");
-        dg_stereo_enabled = 0;
+        stereo_fail_cleanup();
         return;
     }
     for (int i = 0; i < UI_FRAMES; i++) {
         void *d = calloc(1, FRM_DESC_SZ);
         if (!d || S.mem_alloc(ui->ion, (void **)((uint8_t *)d + FRM_MEM), NV12_BYTES, 0x80, 0, 0) != 0) {
             tgc_log('W', "doom", "stereo: ION alloc %d failed", i);
-            dg_stereo_enabled = 0;
+            stereo_fail_cleanup();
             return;
         }
         void *va = NULL;
         S.mem_map(PTR(d, FRM_MEM), &va);
         if (!va) {
             tgc_log('W', "doom", "stereo: ION map %d failed", i);
-            dg_stereo_enabled = 0;
+            stereo_fail_cleanup();
             return;
         }
         U32(d, 0x28) = 2;
@@ -298,14 +332,13 @@ static void stereo_init(tg_ui *ui) {
     }
     if (S.display_open(ui->dev, &g_st.disp1, 1) != 0) {
         tgc_log('W', "doom", "stereo: display_open(vop 1) failed");
-        dg_stereo_enabled = 0;
+        stereo_fail_cleanup();
         return;
     }
     g_st.plane1 = 4;
     if (S.aquire_plane(g_st.disp1, 6, &g_st.plane1) != 0) {
         tgc_log('W', "doom", "stereo: acquire VIDEO0 on vop 1 failed");
-        g_st.disp1 = NULL;
-        dg_stereo_enabled = 0;
+        stereo_fail_cleanup();
         return;
     }
     disp_blend_t b = { .enable = 1, .glb_alpha_en = 1, .glb_alpha_val = 255 };
@@ -341,7 +374,12 @@ static void present_vop1(const uint32_t *px) {
     for (int t = 0; t < 50 && slot < 0; t++) {
         pthread_mutex_lock(&g_st.mu);
         for (int i = 0; i < UI_FRAMES; i++) {
-            if (!g_st.busy[i]) { slot = i; g_st.busy[i] = 1; break; }
+            if (!g_st.busy[i]) {
+                slot = i;
+                g_st.busy[i] = 1;
+                g_st.seq[i] = ++g_st.next_seq;
+                break;
+            }
         }
         pthread_mutex_unlock(&g_st.mu);
         if (slot < 0) usleep(10000);
@@ -695,11 +733,12 @@ static int run_menu(int pause_menu, int have_iwad) {
     const int n = pause_menu ? 8 : 9;
     if (!pause_menu && tgc_mono_ms() - g_ui->opened_ms < 400) {
         draw_menu("Doom", "One moment", NULL, 0, 0);
-        while (tgc_mono_ms() - g_ui->opened_ms < 400) usleep(20000);
+        while (tgc_mono_ms() - g_ui->opened_ms < 400 && !g_quit) usleep(20000);
         int k, v;
         while (raw_event(0, &k, &v)) {}
     }
     for (;;) {
+        if (g_quit) return 0;
         snprintf(sens_txt, sizeof sens_txt, "%d", g_sens);
         snprintf(ep_txt, sizeof ep_txt, "%d", g_episode);
         snprintf(skill_txt, sizeof skill_txt, "%s", SKILL[g_skill - 1]);
@@ -714,7 +753,7 @@ static int run_menu(int pause_menu, int have_iwad) {
             items[1] = (tg_ui_item){ "Recenter", "Zero the view here", NULL, TG_ITEM_ACTION };
             items[2] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[4] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
+            items[4] = (tg_ui_item){ "Stereo 3D", g_st.ready ? NULL : "Unavailable", stereo_txt, TG_ITEM_CHOICE };
             items[5] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
             items[6] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
             items[7] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
@@ -724,7 +763,7 @@ static int run_menu(int pause_menu, int have_iwad) {
             items[2] = (tg_ui_item){ "Skill", NULL, skill_txt, TG_ITEM_CHOICE };
             items[3] = (tg_ui_item){ "Controls", NULL, look_txt, TG_ITEM_CHOICE };
             items[4] = (tg_ui_item){ "Sensitivity", NULL, sens_txt, TG_ITEM_SLIDER, g_sens, 1, 10 };
-            items[5] = (tg_ui_item){ "Stereo 3D", NULL, stereo_txt, TG_ITEM_CHOICE };
+            items[5] = (tg_ui_item){ "Stereo 3D", g_st.ready ? NULL : "Unavailable", stereo_txt, TG_ITEM_CHOICE };
             items[6] = (tg_ui_item){ "Eye Separation", NULL, ipd_txt, TG_ITEM_SLIDER, dg_stereo_ipd, 1, 10 };
             items[7] = (tg_ui_item){ "Eye Order", NULL, swap_txt, TG_ITEM_CHOICE };
             items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
@@ -758,7 +797,7 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (dg_look_head && g_have_sample) apply_sample(g_last_yaw, g_last_pitch);
                 save_cfg();
             }
-            if (sel == 4 && dir) {
+            if (sel == 4 && dir && g_st.ready) {
                 dg_stereo_enabled = !dg_stereo_enabled;
                 stereo_set_timing(dg_stereo_enabled);
                 save_cfg();
@@ -782,6 +821,7 @@ static int run_menu(int pause_menu, int have_iwad) {
                     answer_snap();
                     for (;;) {
                         int k, v;
+                        if (g_quit) return 0;
                         if (raw_event(200, &k, &v)) break;
                     }
                     continue;
@@ -807,7 +847,7 @@ static int run_menu(int pause_menu, int have_iwad) {
                 if (g_sens > 10) g_sens = 10;
                 save_cfg();
             }
-            if (sel == 5 && dir) {
+            if (sel == 5 && dir && g_st.ready) {
                 dg_stereo_enabled = !dg_stereo_enabled;
                 stereo_set_timing(dg_stereo_enabled);
                 save_cfg();
