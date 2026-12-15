@@ -15,8 +15,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: stv0g/tinkerglass
-          ref: 6df51d56263bd050396eed1b04d5a3affe6f17f9
+          repository: tinkerglass-org/tinkerglass
+          ref: ccec4240c4ed8de1e9cacb2e0c345efc7df94d3e
           path: platform
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
