@@ -184,6 +184,7 @@ static struct {
     uint8_t *va[2][UI_FRAMES];
     int busy[2][UI_FRAMES];
     int dirty_margins[2][UI_FRAMES];
+    int last_ox[2][UI_FRAMES];
     uint64_t seq[2][UI_FRAMES];
     uint64_t next_seq[2];
     int blend_valid[2];
@@ -466,6 +467,7 @@ static int alloc_vop_frames(tg_ui *ui, int v) {
         g_st.desc[v][i] = d;
         g_st.va[v][i] = va;
         g_st.dirty_margins[v][i] = 0;
+        g_st.last_ox[v][i] = -1;
     }
     return 0;
 }
@@ -1468,13 +1470,14 @@ static void blit_2d(uint32_t *px, const pixel_t *src_buf) {
 
 static void blit_idx_nv12_720(int v, int slot, const uint8_t *idx, int eye_sign) {
     uint8_t *va = g_st.va[v][slot];
-    if (g_st.dirty_margins[v][slot]) {
+    int ox = VIEW_X_3D - eye_sign * STEREO_HIT_PX;
+    if (g_st.dirty_margins[v][slot] || g_st.last_ox[v][slot] != ox) {
         memset(va, 16, STEREO_LUMA);
         memset(va + STEREO_LUMA, 128, STEREO_LUMA / 2);
         g_st.dirty_margins[v][slot] = 0;
+        g_st.last_ox[v][slot] = ox;
     }
     uint8_t *uv_base = va + STEREO_LUMA;
-    int ox = VIEW_X_3D - eye_sign * STEREO_HIT_PX;
     int sbar_shift = -eye_sign * (3 + dg_stereo_ipd / 2);
 
     for (int sy = 0; sy < DOOMGENERIC_RESY; sy += 2) {
