@@ -1125,7 +1125,9 @@ static int raw_event(int timeout_ms, int *tgkey, int *value) {
     if (!g_ui || g_ui->key_fd[0] < 0) return 0;
     for (;;) {
         if (pend_pop(tgkey, value)) return 1;
-        pad_scan();
+        /* Only scan /dev/input/event* while in menus (timeout_ms > 0);
+         * scanning 16 devices every 3s during 60 Hz gameplay causes hitches. */
+        if (timeout_ms > 0) pad_scan();
         int wait = 0;
         if (timeout_ms > 0) {
             int64_t left = end - tgc_mono_ms();
@@ -1635,6 +1637,7 @@ int main(void) {
         return 1;
     }
     stick_open();
+    pad_scan();
     load_cfg();
     stereo_init(g_ui);
     have = find_iwad(iwad, sizeof iwad);
