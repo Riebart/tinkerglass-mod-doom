@@ -1,4 +1,5 @@
-/* Head-look inputs written by the tinkerglass backend and read by the engine.
+/* Head-look and stereoscopic 3D inputs shared between the tinkerglass backend
+ * and the Doom engine.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #ifndef DG_LOOK_H
@@ -14,5 +15,29 @@ extern float dg_pitch_deg;
 extern int dg_recenter;
 extern unsigned dg_yaw_base;
 extern int dg_yaw_base_valid;
+
+/* Set to 1 on double-press Back; consumed by P_MovePlayer() when on ground. */
+extern int dg_jump_req;
+
+/* Poll live 100 Hz IMU head-look and buttons between 35 Hz game tics. */
+void DG_PollHeadLook(void);
+
+/* Stereoscopic 3D state. */
+/* 1: render left/right eyes in 3D mode (default). 0: mono 2D. */
+extern int dg_stereo_enabled;
+/* Current render pass eye: -1 = left, 0 = mono/center, +1 = right. */
+extern int dg_stereo_eye;
+/* Interpupillary distance slider (1..10, default 4 => ~68 mm human IPD). */
+extern int dg_stereo_ipd;
+/* 1: swap VOP0/VOP1 eye routing (fixes pseudoscopic output if VOP0 is right eye). */
+extern int dg_stereo_swap_eyes;
+/* Set to 1 by R_RenderPlayerView when left-eye paletted buffer is ready. */
+extern int dg_have_stereo_left;
+/* Paletted 320x200 left-eye buffer captured during the first stereo pass. */
+extern unsigned char dg_left_video_buf[];
+/* Precomputed BT.709 limited-range Y/U/V palette LUT updated in I_SetPalette. */
+extern unsigned char dg_pal_y[256];
+extern unsigned char dg_pal_u[256];
+extern unsigned char dg_pal_v[256];
 
 #endif
