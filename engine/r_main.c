@@ -23,11 +23,14 @@
 
 
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 
 #include "doomdef.h"
 #include "d_loop.h"
+#include "hu_stuff.h"
+#include "i_video.h"
 
 #include "m_bbox.h"
 #include "m_menu.h"
@@ -849,7 +852,15 @@ void R_SetupFrame (player_t* player)
     viewplayer = player;
     viewx = player->mo->x;
     viewy = player->mo->y;
-    viewangle = player->mo->angle + viewangleoffset;
+    if (dg_look_head && dg_yaw_base_valid && !dg_recenter)
+    {
+	int32_t delta_bam = (int32_t)(dg_yaw_delta * (4294967296.0 / 360.0));
+	viewangle = (angle_t)(dg_yaw_base - (angle_t)delta_bam) + viewangleoffset;
+    }
+    else
+    {
+	viewangle = player->mo->angle + viewangleoffset;
+    }
     extralight = player->extralight;
 
     viewz = player->viewz;
@@ -857,6 +868,28 @@ void R_SetupFrame (player_t* player)
 
     viewsin = finesine[viewangle>>ANGLETOFINESHIFT];
     viewcos = finecosine[viewangle>>ANGLETOFINESHIFT];
+
+    /* Offset the camera horizontally along the right vector (viewsin, -viewcos)
+     * for stereoscopic left/right eye rendering. 1 Doom unit ~= 34 mm, so
+     * half_ipd = (dg_stereo_ipd * FRACUNIT) / 4 gives ~68 mm IPD at default 4. */
+    if (dg_stereo_enabled && dg_stereo_eye != 0 && dg_stereo_ipd > 0)
+    {
+	fixed_t half_ipd = (dg_stereo_ipd * FRACUNIT) / 4;
+	fixed_t nx = viewx + FixedMul(half_ipd, viewsin) * dg_stereo_eye;
+	fixed_t ny = viewy - FixedMul(half_ipd, viewcos) * dg_stereo_eye;
+
+	if (!(player->cheats & CF_NOCLIP))
+	{
+	    subsector_t *sub = R_PointInSubsector(nx, ny);
+	    if (sub != NULL && sub->sector != NULL &&
+		sub->sector->ceilingheight > viewz + (2 * FRACUNIT) &&
+		sub->sector->floorheight   < viewz - (2 * FRACUNIT))
+	    {
+		viewx = nx;
+		viewy = ny;
+	    }
+	}
+    }
 	
     sscount = 0;
 	
@@ -883,7 +916,7 @@ void R_SetupFrame (player_t* player)
 //
 // R_RenderView
 //
-void R_RenderPlayerView (player_t* player)
+static void R_RenderPlayerViewSingle (player_t* player)
 {	
     R_SetupFrame (player);
 
@@ -911,4 +944,26 @@ void R_RenderPlayerView (player_t* player)
 
     // Check for new console commands.
     NetUpdate ();				
+}
+
+void R_RenderPlayerView (player_t* player)
+{
+    if (dg_stereo_enabled)
+    {
+	dg_stereo_eye = -1;
+	R_RenderPlayerViewSingle (player);
+	HU_Drawer ();
+	memcpy (dg_left_video_buf, I_VideoBuffer, SCREENWIDTH * SCREENHEIGHT);
+	dg_have_stereo_left = 1;
+
+	dg_stereo_eye = 1;
+	R_RenderPlayerViewSingle (player);
+	dg_stereo_eye = 0;
+    }
+    else
+    {
+	dg_stereo_eye = 0;
+	dg_have_stereo_left = 0;
+	R_RenderPlayerViewSingle (player);
+    }
 }
