@@ -83,6 +83,7 @@ extern int key_prevweapon, key_nextweapon;   /* m_controls.c */
 #define PTR(p, o) (*(void **)((uint8_t *)(p) + (o)))
 
 #define MOD_ID "riebart_stereodoom"
+#define LOG_TAG "stereodoom"
 
 int dg_look_head = 1;          /* engine: continuous yaw/pitch (any mode but Stick) */
 float dg_yaw_delta;
@@ -254,7 +255,7 @@ static void stereo_reset_stale_3d(void) {
     }
     int st = -1;
     if (p > 0) waitpid(p, &st, 0);
-    tgc_log('I', "doom", "stale 3D timing reset: %s",
+    tgc_log('I', LOG_TAG, "stale 3D timing reset: %s",
             p > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "failed");
 }
 
@@ -269,7 +270,7 @@ static void stereo_vop_blend(int v, int enable) {
         b.glb_alpha_val = 255;
     }
     if (S.blending_set(g_st.disp[v], g_st.plane[v], &b) != 0) {
-        tgc_log('W', "doom", "stereo: vop %d blending_set(%d) failed", v, enable);
+        tgc_log('W', LOG_TAG, "stereo: vop %d blending_set(%d) failed", v, enable);
     } else {
         g_st.blend_valid[v] = 1;
         g_st.blend_en[v] = enable;
@@ -297,14 +298,14 @@ static void stereo_timing_off(void) {
     disp_timing_t t1 = { STEREO_TIMING_2D_NATIVE, 0, 0 };
     int r = S.timing_set(g_st.disp[0], &t1);
     if (r == 0 && !vop0_is_3d_timing()) {
-        tgc_log('I', "doom", "stereo: VOP0 restored to 2D native timing (%d)", STEREO_TIMING_2D_NATIVE);
+        tgc_log('I', LOG_TAG, "stereo: VOP0 restored to 2D native timing (%d)", STEREO_TIMING_2D_NATIVE);
         return;
     }
-    tgc_log('W', "doom", "stereo: VOP0 timing_set(%d) -> %d (3d=%d), retrying 0",
+    tgc_log('W', LOG_TAG, "stereo: VOP0 timing_set(%d) -> %d (3d=%d), retrying 0",
             STEREO_TIMING_2D_NATIVE, r, vop0_is_3d_timing());
     disp_timing_t t0 = { 0, 0, 0 };
     r = S.timing_set(g_st.disp[0], &t0);
-    tgc_log(r == 0 ? 'I' : 'E', "doom", "stereo: VOP0 timing_set(0) -> %d (3d=%d)",
+    tgc_log(r == 0 ? 'I' : 'E', LOG_TAG, "stereo: VOP0 timing_set(0) -> %d (3d=%d)",
             r, vop0_is_3d_timing());
 }
 
@@ -430,10 +431,10 @@ static void stereo_set_timing(int on) {
         disp_timing_t t = { STEREO_TIMING_3D, 0, 0 };
         if (S.timing_set(g_st.disp[0], &t) == 0) {
             g_st.timing_on = 1;
-            tgc_log('I', "doom", "stereo 3D timing on (%d, 1280x720/eye)", STEREO_TIMING_3D);
+            tgc_log('I', LOG_TAG, "stereo 3D timing on (%d, 1280x720/eye)", STEREO_TIMING_3D);
         } else {
             stereo_vop_blend(1, 0);
-            tgc_log('W', "doom", "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
+            tgc_log('W', LOG_TAG, "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
         }
     } else if (!on && g_st.timing_on) {
         stereo_timing_off();
@@ -452,13 +453,13 @@ static int alloc_vop_frames(tg_ui *ui, int v) {
     for (int i = 0; i < UI_FRAMES; i++) {
         void *d = calloc(1, FRM_DESC_SZ);
         if (!d || S.mem_alloc(ui->ion, (void **)((uint8_t *)d + FRM_MEM), STEREO_NV12_BYTES, 0x80, 0, 0) != 0) {
-            tgc_log('W', "doom", "stereo: vop %d ION alloc %d failed", v, i);
+            tgc_log('W', LOG_TAG, "stereo: vop %d ION alloc %d failed", v, i);
             return -1;
         }
         void *va = NULL;
         S.mem_map(PTR(d, FRM_MEM), &va);
         if (!va) {
-            tgc_log('W', "doom", "stereo: vop %d ION map %d failed", v, i);
+            tgc_log('W', LOG_TAG, "stereo: vop %d ION map %d failed", v, i);
             return -1;
         }
         memset(va, 16, STEREO_LUMA);
@@ -478,7 +479,7 @@ static void stereo_init(tg_ui *ui) {
         return;
     }
     if (stereo_load_hal() < 0) {
-        tgc_log('W', "doom", "stereo: HAL symbols unavailable, falling back to 2D");
+        tgc_log('W', LOG_TAG, "stereo: HAL symbols unavailable, falling back to 2D");
         dg_stereo_enabled = 0;
         return;
     }
@@ -490,21 +491,21 @@ static void stereo_init(tg_ui *ui) {
         return;
     }
     if (S.display_open(ui->dev, &g_st.disp[1], 1) != 0) {
-        tgc_log('W', "doom", "stereo: display_open(vop 1) failed");
+        tgc_log('W', LOG_TAG, "stereo: display_open(vop 1) failed");
         stereo_fail_cleanup();
         return;
     }
     g_st.plane[1] = 4;
     if (S.aquire_plane(g_st.disp[1], 6, &g_st.plane[1]) != 0) {
-        tgc_log('W', "doom", "stereo: acquire VIDEO0 on vop 1 failed");
+        tgc_log('W', LOG_TAG, "stereo: acquire VIDEO0 on vop 1 failed");
         stereo_fail_cleanup();
         return;
     }
     stereo_vop_blend(1, 0);
     if (S.register_frame_cycle_callback(g_st.disp[0], g_st.plane[0], on_pop_vop0, NULL) != 0)
-        tgc_log('W', "doom", "stereo: vop 0 frame-cycle callback failed");
+        tgc_log('W', LOG_TAG, "stereo: vop 0 frame-cycle callback failed");
     if (S.register_frame_cycle_callback(g_st.disp[1], g_st.plane[1], on_pop_vop1, NULL) != 0)
-        tgc_log('W', "doom", "stereo: vop 1 frame-cycle callback failed");
+        tgc_log('W', LOG_TAG, "stereo: vop 1 frame-cycle callback failed");
 
     g_st.ready = 1;
     atexit(stereo_close);
@@ -520,7 +521,7 @@ static void stereo_close(void) {
     stereo_vop_blend(0, 0);
     if (g_st.disp[1] && S.release_plane) {
         int r = S.release_plane(g_st.disp[1], g_st.plane[1]);
-        if (r != 0) tgc_log('W', "doom", "stereo: release_plane(vop 1) -> %d", r);
+        if (r != 0) tgc_log('W', LOG_TAG, "stereo: release_plane(vop 1) -> %d", r);
         g_st.disp[1] = NULL;
     }
     stereo_timing_off();
@@ -656,16 +657,16 @@ static int hub_open(void) {
     if (g_hub >= 0) return 0;
     g_hub = tg_hub_open(MOD_ID, &w, &st);
     if (g_hub < 0) {
-        tgc_log('W', "doom", "hub: %s", tg_hub_strerror(st));
+        tgc_log('W', LOG_TAG, "hub: %s", tg_hub_strerror(st));
         return -1;
     }
     st = tg_hub_subscribe(g_hub, TG_HUB_TOPIC_IMU);
     if (st != TG_HUB_OK) {
-        tgc_log('W', "doom", "imu: %s", tg_hub_strerror(st));
+        tgc_log('W', LOG_TAG, "imu: %s", tg_hub_strerror(st));
         hub_close();
         return -1;
     }
-    tgc_log('I', "doom", "imu on");
+    tgc_log('I', LOG_TAG, "imu on");
     return 0;
 }
 
@@ -676,7 +677,7 @@ static void hub_poll(void) {
         int r = tg_hub_recv(g_hub, &m, 0);
         if (r == 0) return;
         if (r < 0) {
-            tgc_log('W', "doom", "imu dropped");
+            tgc_log('W', LOG_TAG, "imu dropped");
             hub_close();
             return;
         }
@@ -923,7 +924,7 @@ static void stick_inject_release(int key) {
     ev[1].type = EV_SYN;
     ev[1].code = SYN_REPORT;
     if (write(g_inj_fd, ev, sizeof ev) != (ssize_t)sizeof ev) {
-        tgc_log('W', "doom", "stick: release of key %d not written (%s); a direction can miss a press", code, strerror(errno));
+        tgc_log('W', LOG_TAG, "stick: release of key %d not written (%s); a direction can miss a press", code, strerror(errno));
         close(g_inj_fd);
         g_inj_fd = -1;
         return;
@@ -942,7 +943,7 @@ static void stick_open(void) {
     snprintf(p, sizeof p, "%s/%s", TG_PATH_INPUT_DIR, TG_KEY_UP_DEV);
     g_inj_fd = open(p, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if (g_inj_fd < 0) {
-        tgc_log('W', "doom", "stick: %s not writable (%s); a direction can miss a press", p, strerror(errno));
+        tgc_log('W', LOG_TAG, "stick: %s not writable (%s); a direction can miss a press", p, strerror(errno));
         return;
     }
     for (int i = 0; i < 4; i++) stick_inject_release(STICK[i]);
@@ -1024,7 +1025,7 @@ static void pad_scan(void) {
         if (fd < 0) continue;
         memset(name, 0, sizeof name);
         if (ioctl(fd, EVIOCGNAME(sizeof name - 1), name) < 0) {
-            tgc_log('W', "doom", "controller: name of %s not readable (%s); no controller", p, strerror(errno));
+            tgc_log('W', LOG_TAG, "controller: name of %s not readable (%s); no controller", p, strerror(errno));
             g_pad_off = 1;
             close(fd);
             return;
@@ -1033,7 +1034,7 @@ static void pad_scan(void) {
             if (g_pad_fd[j] >= 0 || strcmp(name, PAD_NAME[j])) continue;
             g_pad_fd[j] = fd;
             fd = -1;
-            tgc_log('I', "doom", "controller: %s is %s", name, p);
+            tgc_log('I', LOG_TAG, "controller: %s is %s", name, p);
             break;
         }
         if (fd >= 0) close(fd);
@@ -1107,7 +1108,7 @@ static void pad_read(int which) {
         if (r < 0 && errno == EINTR) continue;
         if (r < 0 && errno == EAGAIN) return;
         if (r <= 0) {
-            tgc_log('I', "doom", "controller: %s gone", PAD_NAME[which]);
+            tgc_log('I', LOG_TAG, "controller: %s gone", PAD_NAME[which]);
             close(g_pad_fd[which]);
             g_pad_fd[which] = -1;
             pad_let_go(which);
@@ -1362,7 +1363,7 @@ static int run_menu(int pause_menu, int have_iwad) {
         int ok = key == TG_UI_OK && value == 1;
         if (pause_menu) {
             if (sel == 0 && ok) return 1;
-            if (sel == 1 && ok) { recenter(); continue; }
+            if (sel == 1 && ok) { recenter(); return 1; }
             if (sel == 2 && dir) { set_look(g_look + dir); save_cfg(); dirty = 1; }
             if (sel == 3 && dir) {
                 g_sens += dir;
@@ -1412,14 +1413,12 @@ static int run_menu(int pause_menu, int have_iwad) {
                 g_episode += dir;
                 if (g_episode < 1) g_episode = 4;
                 if (g_episode > 4) g_episode = 1;
-                save_cfg();
                 dirty = 1;
             }
             if (sel == 2 && dir) {
                 g_skill += dir;
                 if (g_skill < 1) g_skill = 5;
                 if (g_skill > 5) g_skill = 1;
-                save_cfg();
                 dirty = 1;
             }
             if (sel == 3 && dir) { set_look(g_look + dir); save_cfg(); dirty = 1; }
@@ -1631,9 +1630,9 @@ int main(void) {
     char iwad[512];
     int have;
     stereo_reset_stale_3d();
-    g_ui = tg_ui_open("doom");
+    g_ui = tg_ui_open("stereodoom");
     if (!g_ui) {
-        tgc_log('E', "doom", "no screen");
+        tgc_log('E', LOG_TAG, "no screen");
         return 1;
     }
     stick_open();
@@ -1641,7 +1640,7 @@ int main(void) {
     load_cfg();
     stereo_init(g_ui);
     have = find_iwad(iwad, sizeof iwad);
-    tgc_log('I', "doom", "iwad %s (%s)", iwad, have ? "ok" : "missing");
+    tgc_log('I', LOG_TAG, "iwad %s (%s)", iwad, have ? "ok" : "missing");
     if (look_hub()) hub_open();
     if (!run_menu(0, have)) {
         hub_close();
@@ -1673,7 +1672,7 @@ int main(void) {
         argv[argc++] = "1";
         argv[argc++] = "-nosound";
         argv[argc] = NULL;
-        tgc_log('I', "doom", "start skill %s episode %s look %s stereo %s ipd %d swap %d pack %s",
+        tgc_log('I', LOG_TAG, "start skill %s episode %s look %s stereo %s ipd %d swap %d pack %s",
                 skill, episode, LOOK_NAME[g_look],
                 dg_stereo_enabled ? "on" : "off", dg_stereo_ipd, dg_stereo_swap_eyes,
                 pack ? pack : "none");
