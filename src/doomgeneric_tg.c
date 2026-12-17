@@ -128,8 +128,12 @@ static int g_m_filt;
 static int g_back_down;
 static int g_back_in_menu;     /* the Back that opened the pause menu is still down */
 static int g_use_down;
+static int64_t g_use_until;
 static int64_t g_back_at;
+static int64_t g_back_last_at;
 #define MENU_HOLD_MS 600
+#define USE_HOLD_MS 120
+#define BACK_DBL_MS 350
 
 static unsigned char g_q_key[64];
 static unsigned char g_q_down[64];
@@ -566,6 +570,10 @@ static void release_held(void) {
         if (!g_held[i]) continue;
         enqueue(0, g_held_key[i]);
         g_held[i] = 0;
+    }
+    if (g_use_down) {
+        g_use_down = 0;
+        enqueue(0, DOOM_USE);
     }
 }
 
@@ -1182,10 +1190,14 @@ static void set_held(int slot, unsigned char doom, int down) {
     }
 }
 
+/* Hold DOOM_USE across several 35 Hz game tics so G_BuildTiccmd() always sees
+ * BT_USE even when DG_PollHeadLook() polls at 60 Hz between tics. */
 static void use_tap(void) {
-    if (g_use_down) return;
-    enqueue(1, DOOM_USE);
-    g_use_down = 1;
+    if (!g_use_down) {
+        g_use_down = 1;
+        enqueue(1, DOOM_USE);
+    }
+    g_use_until = tgc_mono_ms() + USE_HOLD_MS;
 }
 
 static void weapon_tap(unsigned char doom) {
@@ -1205,10 +1217,6 @@ static void stick_apply(void) {
 static void poll_game_keys(void) {
     int key, value;
     int64_t now = tgc_mono_ms();
-    if (g_use_down) {
-        g_use_down = 0;
-        enqueue(0, DOOM_USE);
-    }
     while (raw_event(0, &key, &value)) {
         now = tgc_mono_ms();
         if (key == TG_UI_BACK) {
@@ -1216,6 +1224,12 @@ static void poll_game_keys(void) {
                 g_back_down = 1;
                 g_back_in_menu = 0;
                 g_back_at = now;
+                if (g_back_last_at > 0 && now - g_back_last_at <= BACK_DBL_MS) {
+                    dg_jump_req = 1;
+                    g_back_last_at = 0;
+                } else {
+                    g_back_last_at = now;
+                }
             } else if (value == 0) {
                 int tap = g_back_down && !g_back_in_menu;
                 g_back_down = 0;
@@ -1242,6 +1256,10 @@ static void poll_game_keys(void) {
         }
     }
     stick_apply();
+    if (g_use_down && now >= g_use_until) {
+        g_use_down = 0;
+        enqueue(0, DOOM_USE);
+    }
     if (g_back_down && !g_back_in_menu && now - g_back_at >= MENU_HOLD_MS) {
         g_back_in_menu = 1;
         g_back_down = 0;
@@ -1316,7 +1334,7 @@ static int run_menu(int pause_menu, int have_iwad) {
                 items[8] = (tg_ui_item){ "Quit", NULL, NULL, TG_ITEM_ACTION };
             }
             const char *sub = pause_menu ? "Paused"
-                : "OK/Trigger: fire. Back tap: doors. Back hold: menu.";
+                : "OK/Trigger: fire. Back: doors (2x: jump, hold: menu).";
             draw_menu("StereoDoom", sub, items, n, sel);
         } else {
             answer_snap();
