@@ -35,9 +35,10 @@ extern int dg_stereo_swap_eyes;
 extern int dg_have_stereo_left;
 /* Paletted 320x200 left-eye buffer captured during the first stereo pass. */
 extern unsigned char dg_left_video_buf[];
-/* Precomputed BT.709 limited-range Y/U/V palette LUT updated in I_SetPalette. */
+/* Precomputed BT.709 limited-range Y/U/V and BGRA palette LUTs updated in I_SetPalette. */
 extern unsigned char dg_pal_y[256];
 extern unsigned char dg_pal_u[256];
 extern unsigned char dg_pal_v[256];
+extern unsigned int dg_pal_bgra[256];
 
 #endif

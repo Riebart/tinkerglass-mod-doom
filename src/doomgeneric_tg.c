@@ -572,7 +572,8 @@ static void ui_close_safe(void) {
     if (ui) tg_ui_close(ui);
 }
 
-static void present_mono(void) {
+/* Returns 1 if presented, 0 if slot acquisition or eye-pair push failed. */
+static int present_mono(void) {
     if (g_st.timing_on && g_st.ready) {
         int s0 = acquire_vop_slot(0);
         int s1 = acquire_vop_slot(1);
@@ -581,14 +582,14 @@ static void present_mono(void) {
             memcpy(g_st.va[1][s1], g_st.va[0][s0], STEREO_NV12_BYTES);
             g_st.dirty_margins[0][s0] = 1;
             g_st.dirty_margins[1][s1] = 1;
-            submit_eye_pair(s0, s1);
-        } else {
-            if (s0 >= 0) release_vop_slot(0, s0);
-            if (s1 >= 0) release_vop_slot(1, s1);
+            return submit_eye_pair(s0, s1) == 0;
         }
-    } else {
-        tg_ui_present(g_ui);
+        if (s0 >= 0) release_vop_slot(0, s0);
+        if (s1 >= 0) release_vop_slot(1, s1);
+        return 0;
     }
+    tg_ui_present(g_ui);
+    return 1;
 }
 
 static int look_hub(void) { return g_look == LOOK_HEAD; }
@@ -893,6 +894,29 @@ static void answer_snap(void) {
     tgc_join(outp, sizeof outp, TG_PATH_RUN, TG_FILE_SCREENCAP);
     tgc_write_atomic(outp, o, (size_t)w * h * 4, 0644);
     free(o);
+}
+
+/* Convert the live 320x200 indexed gameplay frame into g_ui->px only when a
+ * screencap request is pending (zero overhead during normal gameplay). */
+static void answer_snap_indexed(const uint8_t *idx) {
+    char req[TGC_PATH_MAX];
+    if (!g_ui || !idx) return;
+    tgc_join(req, sizeof req, TG_PATH_RUN, TG_FILE_SCREENCAP_REQ);
+    if (access(req, F_OK) != 0) return;
+    uint32_t *px = tg_ui_pixels(g_ui);
+    memset(px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
+    for (int y = 0; y < DOOMGENERIC_RESY; y++) {
+        uint32_t *row = px + (size_t)(VIEW_Y_2D + y * SCALE_2D) * TG_UI_W + VIEW_X_2D;
+        const uint8_t *src = idx + (size_t)y * DOOMGENERIC_RESX;
+        for (int x = 0; x < DOOMGENERIC_RESX; x++) {
+            uint32_t p = dg_pal_bgra[src[x]];
+            uint32_t *d = row + x * SCALE_2D;
+            for (int k = 0; k < SCALE_2D; k++) d[k] = p;
+        }
+        for (int k = 1; k < SCALE_2D; k++)
+            memcpy(row + (size_t)k * TG_UI_W, row, (size_t)VIEW_W_2D * 4);
+    }
+    answer_snap();
 }
 
 static const struct { const char *dev; int code; int key; } KEYMAP[] = {
@@ -1314,7 +1338,7 @@ void DG_PollHeadLook(void) {
     look_compose();
 }
 
-static void draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
+static int draw_menu(const char *title, const char *subtitle, const tg_ui_item *items, int n, int sel) {
     tg_ui_screen s = { 0 };
     s.focus = 1;
     s.head.title = title;
@@ -1324,8 +1348,9 @@ static void draw_menu(const char *title, const char *subtitle, const tg_ui_item 
     s.sel = sel;
     s.hint = "Up/Down selects  ·  Left/Right changes  ·  OK confirms";
     tg_ui_pane(g_ui, &s);
-    present_mono();
+    int ok = present_mono();
     answer_snap();
+    return ok;
 }
 
 /* 1 = start or resume, 0 = leave the app. `pause_menu` is the in-game one. */
@@ -1343,7 +1368,6 @@ static int run_menu(int pause_menu, int have_iwad) {
     for (;;) {
         if (g_quit) return 0;
         if (dirty) {
-            dirty = 0;
             snprintf(sens_txt, sizeof sens_txt, "%d", g_sens);
             snprintf(ep_txt, sizeof ep_txt, "%d", g_episode);
             snprintf(skill_txt, sizeof skill_txt, "%s", SKILL[g_skill - 1]);
@@ -1375,7 +1399,8 @@ static int run_menu(int pause_menu, int have_iwad) {
             }
             const char *sub = pause_menu ? "Paused"
                 : "OK/Trigger: fire. Back: doors (2x: jump, hold: menu).";
-            draw_menu("StereoDoom", sub, items, n, sel);
+            if (draw_menu("StereoDoom", sub, items, n, sel))
+                dirty = 0;
         } else {
             answer_snap();
         }
@@ -1603,16 +1628,12 @@ int DG_DrawMonoIndexed(const unsigned char *idx) {
         if (s0 >= 0) release_vop_slot(0, s0);
         if (s1 >= 0) release_vop_slot(1, s1);
     }
-    answer_snap();
+    answer_snap_indexed(idx);
     return 1;
 }
 
-void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right) {
-    if (!g_ui) return;
-    if (!g_st.timing_on || !g_st.ready) {
-        DG_DrawFrame();
-        return;
-    }
+int DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right) {
+    if (!g_ui || !g_st.timing_on || !g_st.ready) return 0;
     const unsigned char *vop0_src = dg_stereo_swap_eyes ? right : left;
     const unsigned char *vop1_src = dg_stereo_swap_eyes ? left : right;
     int vop0_sign = dg_stereo_swap_eyes ? 1 : -1;
@@ -1628,7 +1649,9 @@ void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right)
         if (s0 >= 0) release_vop_slot(0, s0);
         if (s1 >= 0) release_vop_slot(1, s1);
     }
-    answer_snap();
+    /* Capture the left eye for stereo screencaps. */
+    answer_snap_indexed(left);
+    return 1;
 }
 
 void DG_SleepMs(uint32_t ms) { usleep(ms * 1000); }

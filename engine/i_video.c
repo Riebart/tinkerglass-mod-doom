@@ -49,13 +49,14 @@ rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 
 #include <sys/types.h>
 
-extern void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right);
+extern int DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right);
 extern int DG_DrawMonoIndexed(const unsigned char *idx);
 
 unsigned char dg_left_video_buf[SCREENWIDTH * SCREENHEIGHT];
 unsigned char dg_pal_y[256];
 unsigned char dg_pal_u[256];
 unsigned char dg_pal_v[256];
+unsigned int dg_pal_bgra[256];
 
 //#define CMAP256
 
@@ -375,8 +376,8 @@ void I_FinishUpdate (void)
     if (dg_stereo_enabled && dg_have_stereo_left)
     {
         dg_have_stereo_left = 0;
-        DG_DrawStereoIndexed(dg_left_video_buf, (const unsigned char *) I_VideoBuffer);
-        return;
+        if (DG_DrawStereoIndexed(dg_left_video_buf, (const unsigned char *) I_VideoBuffer))
+            return;
     }
 
     if (dg_stereo_enabled && DG_DrawMonoIndexed((const unsigned char *) I_VideoBuffer))
@@ -420,6 +421,7 @@ void I_SetPalette (byte* palette)
         dg_pal_y[i] = (unsigned char)(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
         dg_pal_u[i] = (unsigned char)(128 + ((-26 * r - 87 * g + 112 * b + 128) >> 8));
         dg_pal_v[i] = (unsigned char)(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
+        dg_pal_bgra[i] = 0xFF000000u | ((unsigned)r << 16) | ((unsigned)g << 8) | (unsigned)b;
     }
 
 #ifdef CMAP256
