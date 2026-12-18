@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   release:
-    uses: stv0g/tinkerglass/.github/workflows/mod-release.yml@6df51d56263bd050396eed1b04d5a3affe6f17f9
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@57ef715e70c4164219f8d8586d0cfdfe9a431e14
     permissions:
       contents: write
       id-token: write
