@@ -773,7 +773,9 @@ static void save_cfg(void) {
     vals[2] = dg_stereo_enabled ? "On" : "Off";
     vals[3] = ipd;
     vals[4] = dg_stereo_swap_eyes ? "Swapped" : "Normal";
-    tgc_cfg_set(MOD_ID, 5, keys, vals, NULL, NULL, 0);
+    int r = tgc_cfg_set(MOD_ID, 5, keys, vals, NULL, NULL, 0);
+    if (r < 0)
+        tgc_log('W', LOG_TAG, "cfg save failed (%d)", r);
 }
 
 static void load_cfg(void) {

@@ -261,6 +261,7 @@ void P_PlayerThink (player_t* player)
 	
     if (player->playerstate == PST_DEAD)
     {
+	dg_jump_req = 0;
 	P_DeathThink (player);
 	return;
     }
@@ -269,7 +270,10 @@ void P_PlayerThink (player_t* player)
     // Reactiontime is used to prevent movement
     //  for a bit after a teleport.
     if (player->mo->reactiontime)
+    {
+	dg_jump_req = 0;
 	player->mo->reactiontime--;
+    }
     else
 	P_MovePlayer (player);
     
