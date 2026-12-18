@@ -727,6 +727,16 @@ void D_IdentifyVersion(void)
     // any known IWAD name, we may have a dilemma.  Try to 
     // identify by its contents.
 
+    // On the goggles the mod's IWAD is called doom1.wad whatever is in
+    // it: the owner may have put a full game in the shareware's place.
+    // A Doom name on a file with MAP01 and no E1M1 is Doom II.
+
+    if (gamemission == doom
+     && W_CheckNumForName("MAP01") >= 0 && W_CheckNumForName("E1M1") < 0)
+    {
+        gamemission = doom2;
+    }
+
     if (gamemission == none)
     {
         unsigned int i;
