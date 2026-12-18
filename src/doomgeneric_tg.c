@@ -289,24 +289,32 @@ static void stereo_reset_slots(void) {
     pthread_mutex_unlock(&g_st.mu);
 }
 
-static void stereo_timing_off(void) {
-    if (!g_st.timing_on || !g_st.disp[0] || !S.timing_set) return;
-    g_st.timing_on = 0;
+/* Returns 0 if VOP0 is confirmed back in 2D timing, -1 if restoration failed
+ * (leaving g_st.timing_on set so cleanup can retry on exit). */
+static int stereo_timing_off(void) {
+    if (!g_st.timing_on || !g_st.disp[0] || !S.timing_set) return 0;
     g_st.blend_valid[0] = g_st.blend_valid[1] = 0;
     stereo_vop_blend(1, 0);
     stereo_vop_blend(0, 0);
     disp_timing_t t1 = { STEREO_TIMING_2D_NATIVE, 0, 0 };
     int r = S.timing_set(g_st.disp[0], &t1);
     if (r == 0 && !vop0_is_3d_timing()) {
+        g_st.timing_on = 0;
         tgc_log('I', LOG_TAG, "stereo: VOP0 restored to 2D native timing (%d)", STEREO_TIMING_2D_NATIVE);
-        return;
+        return 0;
     }
     tgc_log('W', LOG_TAG, "stereo: VOP0 timing_set(%d) -> %d (3d=%d), retrying 0",
             STEREO_TIMING_2D_NATIVE, r, vop0_is_3d_timing());
     disp_timing_t t0 = { 0, 0, 0 };
     r = S.timing_set(g_st.disp[0], &t0);
-    tgc_log(r == 0 ? 'I' : 'E', LOG_TAG, "stereo: VOP0 timing_set(0) -> %d (3d=%d)",
-            r, vop0_is_3d_timing());
+    int still_3d = vop0_is_3d_timing();
+    if (r == 0 && !still_3d) {
+        g_st.timing_on = 0;
+        tgc_log('I', LOG_TAG, "stereo: VOP0 timing_set(0) -> ok");
+        return 0;
+    }
+    tgc_log('E', LOG_TAG, "stereo: VOP0 2D restore failed (r=%d, 3d=%d)", r, still_3d);
+    return -1;
 }
 
 static void on_term_signal(int sig) {
@@ -392,9 +400,23 @@ static int acquire_vop_slot(int v) {
     return slot;
 }
 
-static void push_vop_slot(int v, int slot) {
-    if (S.push_frame(g_st.disp[v], g_st.plane[v], g_st.desc[v][slot]) != 0)
+static int push_vop_slot(int v, int slot) {
+    int r = S.push_frame(g_st.disp[v], g_st.plane[v], g_st.desc[v][slot]);
+    if (r != 0)
         release_vop_slot(v, slot);
+    return r;
+}
+
+static int submit_eye_pair(int s0, int s1) {
+    int r0 = push_vop_slot(0, s0);
+    int r1 = push_vop_slot(1, s1);
+    if (r0 == 0) stereo_vop_blend(0, 1);
+    if (r1 == 0) stereo_vop_blend(1, 1);
+    if (r0 != 0 || r1 != 0) {
+        tgc_log('W', LOG_TAG, "stereo: eye-pair push incomplete (vop0=%d vop1=%d)", r0, r1);
+        return -1;
+    }
+    return 0;
 }
 
 /* Downscale 1920x1080 BGRA (g_ui->px) directly to 1280x720 NV12 in ION. */
@@ -423,8 +445,8 @@ static void downscale_1080_to_nv12_720(const uint32_t *src, uint8_t *out) {
     }
 }
 
-static void stereo_set_timing(int on) {
-    if (!g_st.ready || !g_st.disp[0] || !S.timing_set) return;
+static int stereo_set_timing(int on) {
+    if (!g_st.ready || !g_st.disp[0] || !S.timing_set) return -1;
     if (on && !g_st.timing_on) {
         g_st.blend_valid[0] = g_st.blend_valid[1] = 0;
         stereo_reset_slots();
@@ -432,18 +454,25 @@ static void stereo_set_timing(int on) {
         if (S.timing_set(g_st.disp[0], &t) == 0) {
             g_st.timing_on = 1;
             tgc_log('I', LOG_TAG, "stereo 3D timing on (%d, 1280x720/eye)", STEREO_TIMING_3D);
-        } else {
-            stereo_vop_blend(1, 0);
-            tgc_log('W', LOG_TAG, "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
+            return 0;
         }
+        stereo_vop_blend(1, 0);
+        tgc_log('W', LOG_TAG, "stereo 3D timing_set(%d) failed", STEREO_TIMING_3D);
+        return -1;
     } else if (!on && g_st.timing_on) {
-        stereo_timing_off();
+        if (stereo_timing_off() != 0)
+            return -1;
         stereo_reset_slots();
         stereo_vop_blend(0, 1);
     }
+    return 0;
 }
 
 static void stereo_fail_cleanup(void) {
+    if (g_st.disp[1] && S.release_plane) {
+        stereo_vop_blend(1, 0);
+        S.release_plane(g_st.disp[1], g_st.plane[1]);
+    }
     g_st.disp[1] = NULL;
     g_st.ready = 0;
     dg_stereo_enabled = 0;
@@ -498,20 +527,29 @@ static void stereo_init(tg_ui *ui) {
     g_st.plane[1] = 4;
     if (S.aquire_plane(g_st.disp[1], 6, &g_st.plane[1]) != 0) {
         tgc_log('W', LOG_TAG, "stereo: acquire VIDEO0 on vop 1 failed");
+        g_st.disp[1] = NULL;
         stereo_fail_cleanup();
         return;
     }
     stereo_vop_blend(1, 0);
-    if (S.register_frame_cycle_callback(g_st.disp[0], g_st.plane[0], on_pop_vop0, NULL) != 0)
-        tgc_log('W', LOG_TAG, "stereo: vop 0 frame-cycle callback failed");
-    if (S.register_frame_cycle_callback(g_st.disp[1], g_st.plane[1], on_pop_vop1, NULL) != 0)
-        tgc_log('W', LOG_TAG, "stereo: vop 1 frame-cycle callback failed");
+    /* Register VOP1 first so VOP0's tg_ui callback is untouched if VOP1 fails. */
+    if (S.register_frame_cycle_callback(g_st.disp[1], g_st.plane[1], on_pop_vop1, NULL) != 0) {
+        tgc_log('W', LOG_TAG, "stereo: vop 1 frame-cycle callback failed, staying in 2D");
+        stereo_fail_cleanup();
+        return;
+    }
+    if (S.register_frame_cycle_callback(g_st.disp[0], g_st.plane[0], on_pop_vop0, NULL) != 0) {
+        tgc_log('W', LOG_TAG, "stereo: vop 0 frame-cycle callback failed, staying in 2D");
+        stereo_fail_cleanup();
+        return;
+    }
 
     g_st.ready = 1;
     atexit(stereo_close);
     signal(SIGINT, on_term_signal);
     signal(SIGTERM, on_term_signal);
-    stereo_set_timing(dg_stereo_enabled);
+    if (dg_stereo_enabled && stereo_set_timing(1) != 0)
+        dg_stereo_enabled = 0;
 }
 
 static void stereo_close(void) {
@@ -543,10 +581,7 @@ static void present_mono(void) {
             memcpy(g_st.va[1][s1], g_st.va[0][s0], STEREO_NV12_BYTES);
             g_st.dirty_margins[0][s0] = 1;
             g_st.dirty_margins[1][s1] = 1;
-            push_vop_slot(0, s0);
-            push_vop_slot(1, s1);
-            stereo_vop_blend(0, 1);
-            stereo_vop_blend(1, 1);
+            submit_eye_pair(s0, s1);
         } else {
             if (s0 >= 0) release_vop_slot(0, s0);
             if (s1 >= 0) release_vop_slot(1, s1);
@@ -1374,9 +1409,11 @@ static int run_menu(int pause_menu, int have_iwad) {
                 dirty = 1;
             }
             if (sel == 4 && dir && g_st.ready) {
-                dg_stereo_enabled = !dg_stereo_enabled;
-                stereo_set_timing(dg_stereo_enabled);
-                save_cfg();
+                int want = !dg_stereo_enabled;
+                if (stereo_set_timing(want) == 0) {
+                    dg_stereo_enabled = want;
+                    save_cfg();
+                }
                 dirty = 1;
             }
             if (sel == 5 && dir) {
@@ -1430,9 +1467,11 @@ static int run_menu(int pause_menu, int have_iwad) {
                 dirty = 1;
             }
             if (sel == 5 && dir && g_st.ready) {
-                dg_stereo_enabled = !dg_stereo_enabled;
-                stereo_set_timing(dg_stereo_enabled);
-                save_cfg();
+                int want = !dg_stereo_enabled;
+                if (stereo_set_timing(want) == 0) {
+                    dg_stereo_enabled = want;
+                    save_cfg();
+                }
                 dirty = 1;
             }
             if (sel == 6 && dir) {
@@ -1559,10 +1598,7 @@ int DG_DrawMonoIndexed(const unsigned char *idx) {
     if (s0 >= 0 && s1 >= 0) {
         blit_idx_nv12_720(0, s0, idx, 0);
         blit_idx_nv12_720(1, s1, idx, 0);
-        push_vop_slot(0, s0);
-        push_vop_slot(1, s1);
-        stereo_vop_blend(0, 1);
-        stereo_vop_blend(1, 1);
+        submit_eye_pair(s0, s1);
     } else {
         if (s0 >= 0) release_vop_slot(0, s0);
         if (s1 >= 0) release_vop_slot(1, s1);
@@ -1587,10 +1623,7 @@ void DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right)
     if (s0 >= 0 && s1 >= 0) {
         blit_idx_nv12_720(0, s0, vop0_src, vop0_sign);
         blit_idx_nv12_720(1, s1, vop1_src, vop1_sign);
-        push_vop_slot(0, s0);
-        push_vop_slot(1, s1);
-        stereo_vop_blend(0, 1);
-        stereo_vop_blend(1, 1);
+        submit_eye_pair(s0, s1);
     } else {
         if (s0 >= 0) release_vop_slot(0, s0);
         if (s1 >= 0) release_vop_slot(1, s1);
