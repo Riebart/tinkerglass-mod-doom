@@ -30,6 +30,7 @@ rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 #include "m_argv.h"
 #include "d_event.h"
 #include "d_main.h"
+#include "doomstat.h"
 #include "i_video.h"
 #include "i_system.h"
 #include "z_zone.h"
@@ -49,6 +50,7 @@ rcsid[] = "$Id: i_x.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 
 #include <sys/types.h>
 
+extern int viewheight;
 extern int DG_DrawStereoIndexed(const unsigned char *left, const unsigned char *right);
 extern int DG_DrawMonoIndexed(const unsigned char *idx);
 
@@ -373,6 +375,13 @@ static void convert_video_buffer (unsigned char *src_buf, pixel_t *dst_buf)
 
 void I_FinishUpdate (void)
 {
+    dg_sbar_visible = (viewheight < SCREENHEIGHT);
+
+    /* Built-in Doom pause patch / menu overlays are drawn after the left-eye
+     * snapshot; present a mono composite to both eyes while they are active. */
+    if (menuactive || paused)
+        dg_have_stereo_left = 0;
+
     if (dg_stereo_enabled && dg_have_stereo_left)
     {
         dg_have_stereo_left = 0;

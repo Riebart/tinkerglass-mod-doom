@@ -98,6 +98,7 @@ int dg_stereo_eye = 0;
 int dg_stereo_ipd = 4;
 int dg_stereo_swap_eyes = 0;
 int dg_have_stereo_left = 0;
+int dg_sbar_visible = 1;
 
 /* How the view is aimed. Stick L/R strafes in every mode except Stick (there it turns).
  * Motion is the controller's left/right tilt via the AR cursor on ext_touch (up/down
@@ -1543,7 +1544,7 @@ static void blit_idx_nv12_720(int v, int slot, const uint8_t *idx, int eye_sign)
         g_st.last_ox[v][slot] = ox;
     }
     uint8_t *uv_base = va + STEREO_LUMA;
-    int sbar_shift = -eye_sign * (3 + dg_stereo_ipd / 2);
+    int sbar_shift = dg_sbar_visible ? (-eye_sign * (3 + dg_stereo_ipd / 2)) : 0;
 
     for (int sy = 0; sy < DOOMGENERIC_RESY; sy += 2) {
         const uint8_t *s0 = idx + (size_t)sy * DOOMGENERIC_RESX;

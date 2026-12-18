@@ -33,6 +33,8 @@ extern int dg_stereo_ipd;
 extern int dg_stereo_swap_eyes;
 /* Set to 1 by R_RenderPlayerView when left-eye paletted buffer is ready. */
 extern int dg_have_stereo_left;
+/* 1 when Doom's bottom status bar is visible (viewheight < SCREENHEIGHT). */
+extern int dg_sbar_visible;
 /* Paletted 320x200 left-eye buffer captured during the first stereo pass. */
 extern unsigned char dg_left_video_buf[];
 /* Precomputed BT.709 limited-range Y/U/V and BGRA palette LUTs updated in I_SetPalette. */
