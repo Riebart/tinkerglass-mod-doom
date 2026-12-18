@@ -47,7 +47,7 @@ extern int key_prevweapon, key_nextweapon;   /* m_controls.c */
 #include "tg_hub.h"
 #include "tg_ui.h"
 #include "tgc.h"
-#include "tg_maxde_doom_contract.h"
+#include "tg_riebart_stereodoom_contract.h"
 #include "ui_internal.h"
 
 /* 2D mode: 1920x1080 on VOP0 (5x scale -> 1600x1000). */
