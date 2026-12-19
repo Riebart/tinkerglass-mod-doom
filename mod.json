@@ -8,8 +8,8 @@
   "id": "riebart_stereodoom",
   "name": "StereoDoom",
   "version": "0.1.0",
-  "summary": "Doom on the goggles in stereoscopic 3D. Aim with your head or an RC Motion 3. Shareware episode included.",
-  "description": "Runs on the goggles, not on a PC. StereoDoom draws 320×200 in native stereoscopic 3D across VOP0 and VOP1 (or 2D), and DJI's interface stays hidden. Aim with your head, the Motion 3 tilt, or the stick. The stick walks and strafes (or turns in Stick mode). Pressing the stick or the Motion 3 trigger fires. A tap on Back opens doors, double-tapping Back jumps, and holding Back pauses. Tune Stereo 3D, Eye Separation (IPD), and Eye Order live from the menu or web app. Knee-Deep in the Dead is included. No sound. The Full WAD field on this card takes a doom.wad you own and replaces the shareware.",
+  "summary": "Doom on the goggles in stereoscopic 3D. Aim with your head, RC Motion 3, or FPV RC3. Shareware episode included.",
+  "description": "Runs on the goggles, not on a PC. StereoDoom draws 320×200 in native stereoscopic 3D across VOP0 and VOP1 (or 2D), and DJI's interface stays hidden. Aim with your head, the Motion 3 tilt, the FPV RC3 yaw axis, or the stick. The stick (or FPV RC3 roll/pitch) walks and strafes (or turns in Stick mode). Pressing the stick, the Motion 3 trigger, or FPV RC3 right shoulder fires. A tap on Back or FPV RC3 left shoulder opens doors, double-tapping jumps, and holding Back pauses. Tune Stereo 3D, Eye Separation (IPD), and Eye Order live from the menu or web app. Knee-Deep in the Dead is included. No sound. The Full WAD field on this card takes a doom.wad you own and replaces the shareware.",
   "authors": [
     {
       "name": "Riebart",
@@ -100,10 +100,11 @@
       "options": [
         "Head",
         "Motion",
-        "Stick"
+        "Stick",
+        "RC3"
       ],
       "live": true,
-      "help": "Head: aim with your head, stick strafes. Motion: tilt the Motion 3 left/right to turn (experimental; no up/down look), stick strafes. Stick: left/right turns, no head aim."
+      "help": "Head: aim with your head, stick/RC3 RP strafes. Motion: tilt the Motion 3 left/right to turn, stick strafes. Stick: left/right turns, no head aim. RC3: turn with FPV RC3 yaw axis, roll/pitch strafes and moves."
     },
     "sensitivity": {
       "type": "int",
