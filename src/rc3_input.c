@@ -1,6 +1,7 @@
 /*
  * Background-threaded DJI FPV RC3 GFSK frame reader and Doom input mapper.
  * Keeps all /dev/slave_nrf52810_rx poll()/read() syscalls off the render thread.
+ * Holds the last decoded RC3 state between updates (frames only arrive on change).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -215,6 +216,7 @@ void rc3_close(void) {
 }
 
 int rc3_poll(rc3_state_t *out, int64_t now_ms) {
+    (void)now_ms;
     if (!g_rc3_thread_started) {
         if (out) memset(out, 0, sizeof *out);
         return 0;
@@ -225,7 +227,8 @@ int rc3_poll(rc3_state_t *out, int64_t now_ms) {
     snap = g_rc3_state;
     pthread_mutex_unlock(&g_rc3_mu);
 
-    if (!snap.valid || (now_ms - snap.last_rx_ms) > RC3_TIMEOUT_MS) {
+    /* Hold the last received state indefinitely (RC3 frames only arrive on change). */
+    if (!snap.valid) {
         if (out) memset(out, 0, sizeof *out);
         return 0;
     }
