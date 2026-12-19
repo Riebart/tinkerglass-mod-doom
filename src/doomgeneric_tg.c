@@ -30,6 +30,7 @@
 
 #include "doomgeneric.h"
 #include "dg_look.h"
+#include "rc3_input.h"
 
 /* Doom key codes (doomkeys.h). Not that header: it redefines KEY_* from linux/input.h. */
 #define DOOM_UP 0xad
@@ -104,8 +105,22 @@ int dg_sbar_visible = 1;
  * Motion is the controller's left/right tilt via the AR cursor on ext_touch (up/down
  * ignored). The cursor jitters when held still, so Motion uses a dead zone and a
  * low-pass on the yaw. */
-enum { LOOK_HEAD, LOOK_MOTION, LOOK_STICK, LOOK_N };
-static const char *const LOOK_NAME[LOOK_N] = { "Head", "Motion", "Stick" };
+
+enum { LOOK_HEAD, LOOK_MOTION, LOOK_STICK, LOOK_RC3, LOOK_N };
+static const char *const LOOK_NAME[LOOK_N] = { "Head", "Motion", "Stick", "RC3" };
+
+static float g_rc3_yaw_delta;
+static const rc3_keymap_t RC3_KM = {
+    .up = DOOM_UP,
+    .down = DOOM_DOWN,
+    .strafe_l = DOOM_STRAFE_L,
+    .strafe_r = DOOM_STRAFE_R,
+    .fire = DOOM_FIRE,
+    .use = DOOM_USE,
+    .prev_weapon = DOOM_PREV_WEAPON,
+    .next_weapon = DOOM_NEXT_WEAPON,
+};
+
 #define MOTION_DEAD_PX 48     /* pointer noise inside this is "still" */
 #define MOTION_SMOOTH 0.12f   /* how fast filtered yaw follows the raw value */
 #define MOTION_YAW_SPAN 28.f  /* degrees at full half-screen and sens 5 */
@@ -615,6 +630,7 @@ static void release_held(void) {
         g_use_down = 0;
         enqueue(0, DOOM_USE);
     }
+    rc3_release_all(enqueue);
 }
 
 static float wrap_deg(float d) {
@@ -673,6 +689,10 @@ static void look_compose(void) {
             g_m_yaw_filt += (myaw - g_m_yaw_filt) * MOTION_SMOOTH;
         }
         yaw = g_m_yaw_filt;
+        pitch = 0;
+    }
+    if (g_look == LOOK_RC3) {
+        yaw = g_rc3_yaw_delta;
         pitch = 0;
     }
     if (g_look == LOOK_STICK) {
@@ -740,6 +760,8 @@ static void recenter(void) {
         g_m_ref = 0;
         g_m_filt = 0;
     }
+    rc3_reset_yaw();
+    g_rc3_yaw_delta = 0;
     look_compose();
     dg_recenter = 1;
 }
@@ -758,10 +780,14 @@ static void set_look(int mode) {
             g_m_ref = 0;
             g_m_filt = 0;
         }
+        if (g_look == LOOK_RC3) {
+            rc3_reset_yaw();
+            g_rc3_yaw_delta = 0;
+            dg_recenter = 1;
+        }
         look_compose();
     }
 }
-
 static void save_cfg(void) {
     char sens[8], ipd[8];
     const char *keys[] = { "look", "sensitivity", "stereo", "ipd", "swap_eyes" };
@@ -1338,6 +1364,17 @@ static void poll_game_keys(void) {
 void DG_PollHeadLook(void) {
     if (look_hub()) hub_poll();
     poll_game_keys();
+    if (!g_pause) {
+        rc3_step(
+            rc3_now_ms(),
+            g_look == LOOK_RC3,
+            sens_scale(),
+            &RC3_KM,
+            enqueue,
+            &g_rc3_yaw_delta,
+            &dg_jump_req
+        );
+    }
     look_compose();
 }
 
@@ -1695,6 +1732,7 @@ int main(void) {
         return 1;
     }
     stick_open();
+    rc3_open();
     pad_scan();
     load_cfg();
     stereo_init(g_ui);
@@ -1758,6 +1796,7 @@ int main(void) {
     }
     hub_close();
     stereo_close();
+    rc3_close();
     ui_close_safe();
     return 0;
 }
