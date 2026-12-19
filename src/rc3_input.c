@@ -1,5 +1,6 @@
 /*
- * Non-blocking DJI FPV RC3 GFSK frame reader and Doom input mapper.
+ * Background-threaded DJI FPV RC3 GFSK frame reader and Doom input mapper.
+ * Keeps all /dev/slave_nrf52810_rx poll()/read() syscalls off the render thread.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -7,6 +8,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -28,19 +31,21 @@ enum {
     RC3_K_COUNT
 };
 
-static int           g_rc3_fd = -1;
-static uint8_t      *g_rc3_buf = NULL;
-static size_t        g_rc3_len = 0;
-static rc3_state_t   g_rc3_state;
+static int             g_rc3_fd = -1;
+static pthread_t       g_rc3_thread;
+static int             g_rc3_thread_started = 0;
+static volatile int    g_rc3_running = 0;
+static pthread_mutex_t g_rc3_mu = PTHREAD_MUTEX_INITIALIZER;
+static rc3_state_t     g_rc3_state;
 
-static int           g_rc3_held[RC3_K_COUNT];
-static unsigned char g_rc3_held_code[RC3_K_COUNT];
-static int           g_rc3_wheel_dir = 0;
-static int64_t       g_rc3_wheel_at = 0;
-static int           g_rc3_lsh_prev = 0;
-static int64_t       g_rc3_lsh_last_at = 0;
-static float         g_rc3_yaw_accum = 0.0f;
-static int64_t       g_rc3_last_step_ms = 0;
+static int             g_rc3_held[RC3_K_COUNT];
+static unsigned char   g_rc3_held_code[RC3_K_COUNT];
+static int             g_rc3_wheel_dir = 0;
+static int64_t         g_rc3_wheel_at = 0;
+static int             g_rc3_lsh_prev = 0;
+static int64_t         g_rc3_lsh_last_at = 0;
+static float           g_rc3_yaw_accum = 0.0f;
+static int64_t         g_rc3_last_step_ms = 0;
 
 int64_t rc3_now_ms(void) {
     struct timespec ts;
@@ -67,15 +72,17 @@ static uint8_t rc3_calc_checksum(const uint8_t *frame) {
     return (uint8_t)(sum & 0xFFu);
 }
 
-static void rc3_process_buffer(int64_t now_ms) {
+static void rc3_process_buffer(uint8_t *buf, size_t *len, rc3_state_t *local) {
     size_t i = 0;
-    while (i + RC3_FRAME_LEN <= g_rc3_len) {
-        if (g_rc3_buf[i] != RC3_FRAME_SOF || g_rc3_buf[i + 1] != RC3_FRAME_LEN) {
+    int updated = 0;
+
+    while (i + RC3_FRAME_LEN <= *len) {
+        if (buf[i] != RC3_FRAME_SOF || buf[i + 1] != RC3_FRAME_LEN) {
             i++;
             continue;
         }
 
-        const uint8_t *fr = g_rc3_buf + i;
+        const uint8_t *fr = buf + i;
         if (rc3_calc_checksum(fr) != fr[3]) {
             i++;
             continue;
@@ -84,28 +91,77 @@ static void rc3_process_buffer(int64_t now_ms) {
         const uint8_t *payload = fr + 4;
         uint8_t sw = fr[19];
 
-        g_rc3_state.valid      = 1;
-        g_rc3_state.seq++;
-        g_rc3_state.last_rx_ms = now_ms;
-        g_rc3_state.roll       = rc3_bits_lsb(payload, 32, 11);
-        g_rc3_state.pitch      = rc3_bits_lsb(payload, 43, 11);
-        g_rc3_state.throttle   = rc3_bits_lsb(payload, 54, 11);
-        g_rc3_state.yaw        = rc3_bits_lsb(payload, 65, 11);
-        g_rc3_state.wheel      = rc3_bits_lsb(payload, 76, 11);
-        g_rc3_state.r_3pos_raw = (uint8_t)(fr[18] & 0x0Cu);
-        g_rc3_state.r_shoulder = (uint8_t)((sw & 0x01u) ? 1u : 0u);
-        g_rc3_state.l_3pos     = (uint8_t)((sw & 0x0Cu) >> 2);
-        g_rc3_state.l_shoulder = (uint8_t)((sw & 0x10u) ? 1u : 0u);
+        local->valid      = 1;
+        local->seq++;
+        local->last_rx_ms = rc3_now_ms();
+        local->roll       = rc3_bits_lsb(payload, 32, 11);
+        local->pitch      = rc3_bits_lsb(payload, 43, 11);
+        local->throttle   = rc3_bits_lsb(payload, 54, 11);
+        local->yaw        = rc3_bits_lsb(payload, 65, 11);
+        local->wheel      = rc3_bits_lsb(payload, 76, 11);
+        local->r_3pos_raw = (uint8_t)(fr[18] & 0x0Cu);
+        local->r_shoulder = (uint8_t)((sw & 0x01u) ? 1u : 0u);
+        local->l_3pos     = (uint8_t)((sw & 0x0Cu) >> 2);
+        local->l_shoulder = (uint8_t)((sw & 0x10u) ? 1u : 0u);
+        updated = 1;
 
         i += RC3_FRAME_LEN;
     }
 
-    if (i > 0 && i < g_rc3_len) {
-        memmove(g_rc3_buf, g_rc3_buf + i, g_rc3_len - i);
-        g_rc3_len -= i;
-    } else if (i == g_rc3_len) {
-        g_rc3_len = 0;
+    if (i > 0 && i < *len) {
+        memmove(buf, buf + i, *len - i);
+        *len -= i;
+    } else if (i == *len) {
+        *len = 0;
     }
+
+    if (updated) {
+        pthread_mutex_lock(&g_rc3_mu);
+        g_rc3_state = *local;
+        pthread_mutex_unlock(&g_rc3_mu);
+    }
+}
+
+static void *rc3_reader_main(void *arg) {
+    (void)arg;
+    uint8_t *buf = (uint8_t *)malloc(RC3_BUF_CAP);
+    if (!buf) return NULL;
+
+    size_t len = 0;
+    rc3_state_t local;
+    memset(&local, 0, sizeof local);
+
+    while (g_rc3_running) {
+        struct pollfd pfd;
+        pfd.fd = g_rc3_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+
+        int pr = poll(&pfd, 1, 100);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (pfd.revents & (POLLERR | POLLNVAL)) break;
+
+        if (pfd.revents & POLLIN) {
+            if (len == RC3_BUF_CAP) {
+                memmove(buf, buf + (RC3_BUF_CAP - RC3_FRAME_LEN), RC3_FRAME_LEN);
+                len = RC3_FRAME_LEN;
+            }
+            ssize_t n = read(g_rc3_fd, buf + len, RC3_BUF_CAP - len);
+            if (n > 0) {
+                len += (size_t)n;
+                rc3_process_buffer(buf, &len, &local);
+            } else if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                break;
+            }
+        }
+    }
+
+    free(buf);
+    return NULL;
 }
 
 static void rc3_set_key(int slot, unsigned char code, int want_down, rc3_key_cb_t emit_key) {
@@ -121,67 +177,60 @@ int rc3_open(void) {
     int fd = open(RC3_DEV_PATH, O_RDONLY | O_NONBLOCK);
     if (fd < 0) return -1;
 
-    uint8_t *buf = (uint8_t *)malloc(RC3_BUF_CAP);
-    if (!buf) {
-        close(fd);
-        return -1;
-    }
-
-    g_rc3_fd = fd;
-    g_rc3_buf = buf;
-    g_rc3_len = 0;
+    pthread_mutex_lock(&g_rc3_mu);
     memset(&g_rc3_state, 0, sizeof g_rc3_state);
+    pthread_mutex_unlock(&g_rc3_mu);
+
     memset(g_rc3_held, 0, sizeof g_rc3_held);
     g_rc3_wheel_dir = 0;
     g_rc3_lsh_prev = 0;
     g_rc3_yaw_accum = 0.0f;
     g_rc3_last_step_ms = 0;
+
+    g_rc3_fd = fd;
+    g_rc3_running = 1;
+    if (pthread_create(&g_rc3_thread, NULL, rc3_reader_main, NULL) != 0) {
+        g_rc3_running = 0;
+        close(fd);
+        g_rc3_fd = -1;
+        return -1;
+    }
+    g_rc3_thread_started = 1;
     return 0;
 }
 
 void rc3_close(void) {
+    if (g_rc3_thread_started) {
+        g_rc3_running = 0;
+        pthread_join(g_rc3_thread, NULL);
+        g_rc3_thread_started = 0;
+    }
     if (g_rc3_fd >= 0) {
         close(g_rc3_fd);
         g_rc3_fd = -1;
     }
-    free(g_rc3_buf);
-    g_rc3_buf = NULL;
-    g_rc3_len = 0;
+    pthread_mutex_lock(&g_rc3_mu);
     memset(&g_rc3_state, 0, sizeof g_rc3_state);
+    pthread_mutex_unlock(&g_rc3_mu);
 }
 
 int rc3_poll(rc3_state_t *out, int64_t now_ms) {
-    if (g_rc3_fd < 0 || !g_rc3_buf) {
+    if (!g_rc3_thread_started) {
         if (out) memset(out, 0, sizeof *out);
         return 0;
     }
 
-    for (int iter = 0; iter < 8; iter++) {
-        if (g_rc3_len == RC3_BUF_CAP) {
-            memmove(g_rc3_buf, g_rc3_buf + (RC3_BUF_CAP - RC3_FRAME_LEN), RC3_FRAME_LEN);
-            g_rc3_len = RC3_FRAME_LEN;
-        }
-        ssize_t n = read(g_rc3_fd, g_rc3_buf + g_rc3_len, RC3_BUF_CAP - g_rc3_len);
-        if (n > 0) {
-            g_rc3_len += (size_t)n;
-            rc3_process_buffer(now_ms);
-        } else if (n == 0) {
-            break;
-        } else {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            rc3_close();
-            if (out) memset(out, 0, sizeof *out);
-            return 0;
-        }
-    }
+    rc3_state_t snap;
+    pthread_mutex_lock(&g_rc3_mu);
+    snap = g_rc3_state;
+    pthread_mutex_unlock(&g_rc3_mu);
 
-    if (!g_rc3_state.valid || (now_ms - g_rc3_state.last_rx_ms) > RC3_TIMEOUT_MS) {
+    if (!snap.valid || (now_ms - snap.last_rx_ms) > RC3_TIMEOUT_MS) {
         if (out) memset(out, 0, sizeof *out);
         return 0;
     }
 
-    if (out) *out = g_rc3_state;
+    if (out) *out = snap;
     return 1;
 }
 
