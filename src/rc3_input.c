@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RC3_DEV_PATH  "/dev/slave_nrf52810_rx"
@@ -40,6 +41,12 @@ static int           g_rc3_lsh_prev = 0;
 static int64_t       g_rc3_lsh_last_at = 0;
 static float         g_rc3_yaw_accum = 0.0f;
 static int64_t       g_rc3_last_step_ms = 0;
+
+int64_t rc3_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static uint32_t rc3_bits_lsb(const uint8_t *buf, unsigned start, unsigned width) {
     uint32_t val = 0;

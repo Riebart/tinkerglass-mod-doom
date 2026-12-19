@@ -48,6 +48,9 @@ typedef struct {
     unsigned char next_weapon;
 } rc3_keymap_t;
 
+/* Monotonic timestamp in milliseconds for rc3_poll() / rc3_step(). */
+int64_t rc3_now_ms(void);
+
 /* Open /dev/slave_nrf52810_rx non-blocking. Returns 0 on success, -1 if unavailable. */
 int rc3_open(void);
 
